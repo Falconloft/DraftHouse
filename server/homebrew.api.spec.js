@@ -88,7 +88,13 @@ describe('Tests for api', ()=>{
 		modelBrew = (brew)=>({
 			...brew,
 			save         : saveFunc,
-			validate     : jest.fn(async()=>undefined),
+			validate     : jest.fn(async function(path) {
+				const brewModel = new HomebrewSchemaModel({
+					pageCount  : this.pageCount,
+					pageObjects : this.pageObjects
+				});
+				return brewModel.validate(path);
+			}),
 			markModified : markModifiedFunc,
 			toObject     : function() {
 				delete this.save;
@@ -820,6 +826,45 @@ describe('Tests for api', ()=>{
 			expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ pageObjects }));
 		});
 
+		it('should accept page objects on later pages when creating a brew', async()=>{
+			const pageObjects = [{
+				id      : 'object-page-2',
+				type    : 'text',
+				page    : 2,
+				x       : 0,
+				y       : 0,
+				width   : 0.5,
+				height  : 0.25,
+				textBox : { content: 'Page two' }
+			}];
+
+			await api.newBrew({
+				body  : { text: 'page one', pageCount: 2, pageObjects },
+				query : {}
+			}, res);
+
+			expect(res.status).toHaveBeenCalledWith(200);
+			expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ pageCount: 2, pageObjects }));
+		});
+
+		it('should reject page objects beyond the page count when creating a brew', async()=>{
+			const pageObjects = [{
+				id      : 'object-page-3',
+				type    : 'text',
+				page    : 3,
+				x       : 0,
+				y       : 0,
+				width   : 0.5,
+				height  : 0.25,
+				textBox : { content: 'Page three' }
+			}];
+
+			await expect(api.newBrew({
+				body  : { text: 'two pages', pageCount: 2, pageObjects },
+				query : {}
+			}, res)).rejects.toMatchObject({ status: 400, name: 'PageObject Validation Error' });
+		});
+
 		it('should reject a non-array pageObjects value', async()=>{
 			await expect(api.newBrew({
 				body  : { text: 'asdf', pageObjects: 'invalid' },
@@ -1142,6 +1187,105 @@ describe('Tests for api', ()=>{
 					version     : 2
 				})
 			);
+		});
+
+		it('should accept page objects on later pages when updating a brew', async()=>{
+			const pageObjects = [{
+				id      : 'object-page-2',
+				type    : 'text',
+				page    : 2,
+				x       : 0,
+				y       : 0,
+				width   : 0.5,
+				height  : 0.25,
+				textBox : { content: 'Page two' }
+			}];
+			const brewFromClient = {
+				version     : 1,
+				hash        : '098f6bcd4621d373cade4e832627b4f6',
+				patches     : '',
+				pageObjects
+			};
+			const brewFromServer = {
+				version     : 1,
+				text        : 'test',
+				title       : 'Test Title',
+				description : '',
+				pageCount   : 2
+			};
+			const req = {
+				brew  : brewFromServer,
+				body  : brewFromClient,
+				query : { saveToGoogle: false, removeFromGoogle: false }
+			};
+
+			await api.updateBrew(req, res);
+
+			expect(res.status).toHaveBeenCalledWith(200);
+			expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ pageCount: 2, pageObjects }));
+		});
+
+		it('should reject page objects beyond the page count when updating a brew', async()=>{
+			const pageObjects = [{
+				id      : 'object-page-3',
+				type    : 'text',
+				page    : 3,
+				x       : 0,
+				y       : 0,
+				width   : 0.5,
+				height  : 0.25,
+				textBox : { content: 'Page three' }
+			}];
+			const req = {
+				brew : {
+					version     : 1,
+					text        : 'test',
+					title       : 'Test Title',
+					description : '',
+					pageCount   : 2
+				},
+				body : {
+					version     : 1,
+					hash        : '098f6bcd4621d373cade4e832627b4f6',
+					patches     : '',
+					pageObjects
+				},
+				query : { saveToGoogle: false, removeFromGoogle: false }
+			};
+
+			await expect(api.updateBrew(req, res)).rejects.toMatchObject({ status: 400, name: 'PageObject Validation Error' });
+		});
+
+		it('should reject reducing pageCount below existing page objects', async()=>{
+			const pageObjects = [{
+				id      : 'existing-object-page-2',
+				type    : 'text',
+				page    : 2,
+				x       : 0,
+				y       : 0,
+				width   : 0.5,
+				height  : 0.25,
+				textBox : { content: 'Existing page two object' }
+			}];
+			const req = {
+				brew : {
+					version     : 1,
+					text        : 'test',
+					title       : 'Test Title',
+					description : '',
+					pageCount   : 2,
+					pageObjects
+				},
+				body : {
+					version : 1,
+					hash    : '098f6bcd4621d373cade4e832627b4f6',
+					patches : '',
+					pageCount : 1
+				},
+				query : { saveToGoogle: false, removeFromGoogle: false }
+			};
+
+			await expect(api.updateBrew(req, res)).rejects.toMatchObject({ status: 400, name: 'PageObject Validation Error' });
 		});
 	});
 
