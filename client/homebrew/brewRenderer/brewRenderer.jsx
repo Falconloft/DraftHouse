@@ -28,12 +28,25 @@ const TOOLBAR_STATE_KEY = 'HB_renderer_toolbarState';
 const EMPTY_PAGE_OBJECTS = [];
 const SNAP_STEP_X = 0.01;
 const SNAP_STEP_Y = 0.01;
+const MIN_OBJECT_WIDTH = 0.05;
+const MIN_OBJECT_HEIGHT = 0.02;
+const RESIZE_HANDLES = [
+	{ name: 'top-left', horizontal: -1, vertical: -1 },
+	{ name: 'top-center', horizontal: 0, vertical: -1 },
+	{ name: 'top-right', horizontal: 1, vertical: -1 },
+	{ name: 'middle-left', horizontal: -1, vertical: 0 },
+	{ name: 'middle-right', horizontal: 1, vertical: 0 },
+	{ name: 'bottom-left', horizontal: -1, vertical: 1 },
+	{ name: 'bottom-center', horizontal: 0, vertical: 1 },
+	{ name: 'bottom-right', horizontal: 1, vertical: 1 }
+];
 const PageObjectSelectionContext = createContext({
-	enableObjectSelection : false,
-	selectedObjectId      : null,
-	pageObjects           : null,
-	setSelectedObjectId   : ()=>{},
-	onObjectPointerDown   : ()=>{}
+	enableObjectSelection     : false,
+	selectedObjectId          : null,
+	pageObjects               : null,
+	setSelectedObjectId       : ()=>{},
+	onObjectPointerDown       : ()=>{},
+	onObjectResizePointerDown : ()=>{}
 });
 
 const clamp = (value, min, max)=>Math.min(max, Math.max(min, value));
@@ -118,6 +131,7 @@ const BrewPage = (props)=>{
 	});
 
 	const getObjectProps = (object, className)=>({
+		id        : selection.enableObjectSelection ? `pageObject-${object.page}-${object.id}` : undefined,
 		className : [
 			className,
 			selection.enableObjectSelection && 'pageObject--selectable',
@@ -203,6 +217,33 @@ const BrewPage = (props)=>{
 		return null;
 	};
 
+	const renderResizeControls = (object)=>{
+		if(!selection.enableObjectSelection ||
+			selection.selectedObjectId !== object.id ||
+			object.locked) {
+			return null;
+		}
+
+		return <div
+			key={`${object.id}-resize`}
+			className='pageObjectResizeBox'
+			style={{ ...positionStyle(object), zIndex: 2147483647 }}
+			aria-hidden='true'
+			onClick={(event)=>event.stopPropagation()}
+		>
+			{RESIZE_HANDLES.map((handle)=><div
+				key={handle.name}
+				className={`pageObjectResizeHandle pageObjectResizeHandle--${handle.name}`}
+				style={{
+					left      : `${(handle.horizontal + 1) * 50}%`,
+					top       : `${(handle.vertical + 1) * 50}%`,
+					transform : 'translate(-50%, -50%)'
+				}}
+				onPointerDown={(event)=>selection.onObjectResizePointerDown(object, handle, event)}
+			/>)}
+		</div>;
+	};
+
 	const handlePageClick = (event)=>{
 		if(selection.enableObjectSelection && !event.target.closest?.('.pageObjectLayer .pageObject'))
 			selection.setSelectedObjectId(null);
@@ -215,6 +256,7 @@ const BrewPage = (props)=>{
 	         <div className='columnWrapper' dangerouslySetInnerHTML={{ __html: cleanText }} />
 	         <div className='pageObjectLayer'>
 	           {pageObjects.map(renderPageObject)}
+	           {pageObjects.map(renderResizeControls)}
 	         </div>
 	       </div>;
 };
@@ -227,17 +269,18 @@ let rawPages      = [];
 
 const BrewRenderer = (props)=>{
 	props = {
-		text                       : '',
-		style                      : '',
-		pageObjects                : EMPTY_PAGE_OBJECTS,
-		renderer                   : 'legacy',
-		lang                       : '',
-		errors                     : [],
-		currentEditorCursorPageNum : 1,
-		themeBundle                : {},
-		enableObjectSelection      : false,
-		onPageObjectPositionChange : undefined,
-		onPageChange               : ()=>{},
+		text                        : '',
+		style                       : '',
+		pageObjects                 : EMPTY_PAGE_OBJECTS,
+		renderer                    : 'legacy',
+		lang                        : '',
+		errors                      : [],
+		currentEditorCursorPageNum  : 1,
+		themeBundle                 : {},
+		enableObjectSelection       : false,
+		onPageObjectPositionChange  : undefined,
+		onPageObjectDimensionChange : undefined,
+		onPageChange                : ()=>{},
 		...props
 	};
 
@@ -410,6 +453,194 @@ const BrewRenderer = (props)=>{
 			window.addEventListener('blur', handleCancel);
 		}
 	}, [props.enableObjectSelection, props.onPageObjectPositionChange, selectedObjectId]);
+
+	const handleObjectResizePointerDown = useCallback((object, handle, event)=>{
+		if(!props.enableObjectSelection ||
+			selectedObjectId !== object.id ||
+			object.locked ||
+			event.button !== 0 ||
+			event.isPrimary === false ||
+			activeDragRef.current ||
+			typeof props.onPageObjectDimensionChange !== 'function') {
+			return;
+		}
+
+		event.preventDefault();
+		event.stopPropagation();
+
+		const handleElement = event.currentTarget;
+		const controlsElement = handleElement.parentElement;
+		const pageObjectLayer = controlsElement?.closest('.pageObjectLayer');
+		const objectElement = [...(pageObjectLayer?.querySelectorAll('.pageObject') || [])]
+			.find((element)=>element.id === `pageObject-${object.page}-${object.id}`);
+		const pageRect = pageObjectLayer?.getBoundingClientRect();
+		const frameWindow = handleElement.ownerDocument.defaultView;
+		const frameElement = frameWindow?.frameElement;
+		if(!objectElement || !pageRect?.width || !pageRect.height || !frameWindow || !frameElement) return;
+
+		const pointerId = event.pointerId;
+		const startClientX = event.clientX;
+		const startClientY = event.clientY;
+		const startX = object.x;
+		const startY = object.y;
+		const startWidth = object.width;
+		const startHeight = object.height;
+		const originalStyles = [objectElement, controlsElement].map((element)=>({
+			element,
+			left   : element.style.left,
+			top    : element.style.top,
+			width  : element.style.width,
+			height : element.style.height
+		}));
+		const resize = {
+			x      : startX,
+			y      : startY,
+			width  : startWidth,
+			height : startHeight,
+			cancel : null
+		};
+
+		if(typeof handleElement.setPointerCapture === 'function')
+			handleElement.setPointerCapture(pointerId);
+
+		const updateResizePreview = (pointerEvent, sourceWindow)=>{
+			const point = getIframePoint(pointerEvent, sourceWindow, frameWindow, frameElement);
+			if(!point) return;
+
+			const deltaX = (point.x - startClientX) / pageRect.width;
+			const deltaY = (point.y - startClientY) / pageRect.height;
+			if(deltaX === 0 && deltaY === 0) return;
+
+			const anchorX = handle.horizontal < 0 ? startX + startWidth : startX;
+			const anchorY = handle.vertical < 0 ? startY + startHeight : startY;
+			const maxWidth = handle.horizontal < 0 ? anchorX : 1 - anchorX;
+			const maxHeight = handle.vertical < 0 ? anchorY : 1 - anchorY;
+			const minWidth = Math.min(MIN_OBJECT_WIDTH, maxWidth);
+			const minHeight = Math.min(MIN_OBJECT_HEIGHT, maxHeight);
+
+			let width = handle.horizontal === 0
+				? startWidth
+				: startWidth + handle.horizontal * deltaX;
+			let height = handle.vertical === 0
+				? startHeight
+				: startHeight + handle.vertical * deltaY;
+			width = handle.horizontal === 0 ? width : clamp(width, minWidth, maxWidth);
+			height = handle.vertical === 0 ? height : clamp(height, minHeight, maxHeight);
+
+			const isTextFrame = object.type === 'textFrame' || object.type === 'text';
+			if(isTextFrame) {
+				if(handle.horizontal !== 0)
+					width = clamp(Math.round(width / SNAP_STEP_X) * SNAP_STEP_X, minWidth, maxWidth);
+				if(handle.vertical !== 0)
+					height = clamp(Math.round(height / SNAP_STEP_Y) * SNAP_STEP_Y, minHeight, maxHeight);
+			}
+
+			const keepAspectRatio = handle.horizontal !== 0 &&
+				handle.vertical !== 0 &&
+				startWidth > 0 &&
+				startHeight > 0 &&
+				(object.type === 'image' || pointerEvent.shiftKey);
+			if(keepAspectRatio) {
+				const widthScale = width / startWidth;
+				const heightScale = height / startHeight;
+				const scale = Math.abs(widthScale - 1) >= Math.abs(heightScale - 1)
+					? widthScale
+					: heightScale;
+				const minScale = Math.max(minWidth / startWidth, minHeight / startHeight);
+				const maxScale = Math.min(maxWidth / startWidth, maxHeight / startHeight);
+				const clampedScale = clamp(scale, minScale, maxScale);
+				width = startWidth * clampedScale;
+				height = startHeight * clampedScale;
+			}
+
+			resize.x = handle.horizontal < 0 ? startX + startWidth - width : startX;
+			resize.y = handle.vertical < 0 ? startY + startHeight - height : startY;
+			resize.width = width;
+			resize.height = height;
+
+			for (const { element } of originalStyles) {
+				element.style.left = `${resize.x * 100}%`;
+				element.style.top = `${resize.y * 100}%`;
+				element.style.width = `${resize.width * 100}%`;
+				element.style.height = `${resize.height * 100}%`;
+			}
+		};
+
+		const removeListeners = ()=>{
+			frameWindow.removeEventListener('pointermove', handleFrameMove);
+			frameWindow.removeEventListener('pointerup', handleFrameUp);
+			frameWindow.removeEventListener('pointercancel', handleCancel);
+			frameWindow.removeEventListener('beforeprint', handleCancel);
+			handleElement.removeEventListener('lostpointercapture', handleCancel);
+			if(frameWindow !== window) {
+				window.removeEventListener('pointermove', handleParentMove);
+				window.removeEventListener('pointerup', handleParentUp);
+				window.removeEventListener('pointercancel', handleCancel);
+				window.removeEventListener('blur', handleCancel);
+			}
+		};
+
+		const cleanup = (restoreOriginal)=>{
+			if(activeDragRef.current !== resize) return;
+			activeDragRef.current = null;
+			removeListeners();
+			if(restoreOriginal) {
+				for (const { element, left, top, width, height } of originalStyles) {
+					element.style.left = left;
+					element.style.top = top;
+					element.style.width = width;
+					element.style.height = height;
+				}
+			}
+			if(handleElement.hasPointerCapture?.(pointerId))
+				handleElement.releasePointerCapture(pointerId);
+		};
+
+		const handleFrameMove = (pointerEvent)=>{
+			if(pointerEvent.pointerId !== pointerId || activeDragRef.current !== resize) return;
+			if(pointerEvent.cancelable) pointerEvent.preventDefault();
+			updateResizePreview(pointerEvent, frameWindow);
+		};
+		const handleParentMove = (pointerEvent)=>{
+			if(pointerEvent.pointerId !== pointerId || activeDragRef.current !== resize) return;
+			if(pointerEvent.cancelable) pointerEvent.preventDefault();
+			updateResizePreview(pointerEvent, window);
+		};
+		const handleFrameUp = (pointerEvent)=>{
+			if(pointerEvent.pointerId !== pointerId || activeDragRef.current !== resize) return;
+			updateResizePreview(pointerEvent, frameWindow);
+			const { x, y, width, height } = resize;
+			cleanup(false);
+			if(x !== startX || y !== startY || width !== startWidth || height !== startHeight)
+				props.onPageObjectDimensionChange(object.id, { x, y, width, height });
+		};
+		const handleParentUp = (pointerEvent)=>{
+			if(pointerEvent.pointerId !== pointerId || activeDragRef.current !== resize) return;
+			updateResizePreview(pointerEvent, window);
+			const { x, y, width, height } = resize;
+			cleanup(false);
+			if(x !== startX || y !== startY || width !== startWidth || height !== startHeight)
+				props.onPageObjectDimensionChange(object.id, { x, y, width, height });
+		};
+		const handleCancel = (pointerEvent)=>{
+			if(pointerEvent?.pointerId !== undefined && pointerEvent.pointerId !== pointerId) return;
+			cleanup(true);
+		};
+
+		resize.cancel = ()=>cleanup(true);
+		activeDragRef.current = resize;
+		frameWindow.addEventListener('pointermove', handleFrameMove, { passive: false });
+		frameWindow.addEventListener('pointerup', handleFrameUp);
+		frameWindow.addEventListener('pointercancel', handleCancel);
+		frameWindow.addEventListener('beforeprint', handleCancel);
+		handleElement.addEventListener('lostpointercapture', handleCancel);
+		if(frameWindow !== window) {
+			window.addEventListener('pointermove', handleParentMove, { passive: false });
+			window.addEventListener('pointerup', handleParentUp);
+			window.addEventListener('pointercancel', handleCancel);
+			window.addEventListener('blur', handleCancel);
+		}
+	}, [props.enableObjectSelection, props.onPageObjectDimensionChange, selectedObjectId]);
 
 	if(props.renderer == 'legacy') {
 		rawPages = props.text.split(PAGEBREAK_REGEX_LEGACY);
@@ -596,12 +827,13 @@ const BrewRenderer = (props)=>{
 	const renderedStyle = useMemo(()=>renderStyle(), [props.style, props.themeBundle]);
 	renderedPages = useMemo(()=>renderPages(), [props.text, props.pageObjects, centerPage, displayOptions]);
 	const pageObjectSelection = useMemo(()=>({
-		enableObjectSelection : props.enableObjectSelection,
-		selectedObjectId      : selectedObjectId,
-		pageObjects           : props.pageObjects,
+		enableObjectSelection     : props.enableObjectSelection,
+		selectedObjectId          : selectedObjectId,
+		pageObjects               : props.pageObjects,
 		setSelectedObjectId,
-		onObjectPointerDown   : handleObjectPointerDown
-	}), [props.enableObjectSelection, props.pageObjects, selectedObjectId, handleObjectPointerDown]);
+		onObjectPointerDown       : handleObjectPointerDown,
+		onObjectResizePointerDown : handleObjectResizePointerDown
+	}), [props.enableObjectSelection, props.pageObjects, selectedObjectId, handleObjectPointerDown, handleObjectResizePointerDown]);
 
 	return (
 		<>

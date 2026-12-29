@@ -97,6 +97,33 @@
 
 .pageObject--dragging { cursor : grabbing; }
 
+.pageObjectResizeBox {
+	position       : absolute;
+	box-sizing     : border-box;
+	pointer-events : none;
+}
+
+.pageObjectResizeHandle {
+	position         : absolute;
+	box-sizing       : border-box;
+	width            : 10px;
+	height           : 10px;
+	pointer-events   : auto;
+	touch-action     : none;
+	background       : #2684FF;
+	border           : 1px solid #FFFFFF;
+	border-radius    : 1px;
+	box-shadow       : 0 0 0 1px #2684FF;
+	&--top-left,
+	&--bottom-right { cursor : nwse-resize; }
+	&--top-right,
+	&--bottom-left { cursor : nesw-resize; }
+	&--top-center,
+	&--bottom-center { cursor : ns-resize; }
+	&--middle-left,
+	&--middle-right { cursor : ew-resize; }
+}
+
 .pageObject--text {
 	display       : flex;
 	overflow      : hidden;
@@ -118,6 +145,7 @@
 	.toolBar { display : none; }
 	.pageObject--selected { outline : none !important; }
 	.pageObject--dragging { cursor : auto; }
+	.pageObjectResizeBox { display : none !important; }
 	.brewRenderer {
 		height     : 100%;
 		padding    : unset;
