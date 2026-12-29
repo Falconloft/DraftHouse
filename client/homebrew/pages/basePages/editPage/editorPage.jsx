@@ -439,6 +439,7 @@ const EditorPage = (props)=>{
 						errors={HTMLErrors}
 						onPageChange={setCurrentBrewRendererPageNum}
 						currentEditorCursorPageNum={currentEditorCursorPageNum}
+						enableObjectSelection={true}
 						allowPrint={true} //TODO: candidate for cleanup in brewRenderer. Homepage only place where allowPrint = false. Vote OK to allow print everywhere
 					/>
 				</SplitPane>

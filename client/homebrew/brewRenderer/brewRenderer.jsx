@@ -2,7 +2,7 @@
 import brewRendererStylesUrl from './brewRenderer.less?url';
 import headerNavStylesUrl from './headerNav/headerNav.less?url';
 import './brewRenderer.less';
-import React, { useState, useRef, useMemo, useEffect } from 'react';
+import React, { createContext, useContext, useState, useRef, useMemo, useEffect } from 'react';
 import _ from 'lodash';
 
 import MarkdownLegacy from '@shared/markdownLegacy.js';
@@ -26,6 +26,11 @@ const COLUMNBREAK_REGEX_LEGACY = /\\column(:?break)?/m;
 
 const TOOLBAR_STATE_KEY = 'HB_renderer_toolbarState';
 const EMPTY_PAGE_OBJECTS = [];
+const PageObjectSelectionContext = createContext({
+	enableObjectSelection : false,
+	selectedObjectId      : null,
+	setSelectedObjectId   : ()=>{}
+});
 
 const INITIAL_CONTENT = dedent`
 	<!DOCTYPE html><html><head>
@@ -48,6 +53,7 @@ const BrewPage = (props)=>{
 	const pageRef   = useRef(null);
 	const cleanText = safeHTML(props.contents);
 	const pageNum   = props.index + 1;
+	const selection = useContext(PageObjectSelectionContext);
 
 	useEffect(()=>{
 		if(!pageRef.current) return;
@@ -90,6 +96,17 @@ const BrewPage = (props)=>{
 		boxSizing : 'border-box'
 	});
 
+	const getObjectProps = (object, className)=>({
+		className : [
+			className,
+			selection.enableObjectSelection && 'pageObject--selectable',
+			selection.enableObjectSelection && selection.selectedObjectId === object.id && 'pageObject--selected'
+		].filter(Boolean).join(' '),
+		onClick : selection.enableObjectSelection
+			? ()=>selection.setSelectedObjectId(object.id)
+			: undefined
+	});
+
 	const renderPageObject = (object)=>{
 		if(object.type === 'text' && object.textBox) {
 			const textBox = object.textBox;
@@ -101,7 +118,7 @@ const BrewPage = (props)=>{
 
 			return <div
 				key={object.id}
-				className='pageObject pageObject--text'
+				{...getObjectProps(object, 'pageObject pageObject--text')}
 				style={{
 					...positionStyle(object),
 					display       : object.visible === false ? 'none' : 'flex',
@@ -120,7 +137,7 @@ const BrewPage = (props)=>{
 		if(object.type === 'image' && object.image?.src) {
 			return <img
 				key={object.id}
-				className='pageObject pageObject--image'
+				{...getObjectProps(object, 'pageObject pageObject--image')}
 				src={object.image.src}
 				alt={object.image.alt || ''}
 				style={{
@@ -150,7 +167,7 @@ const BrewPage = (props)=>{
 
 			return <svg
 				key={object.id}
-				className='pageObject pageObject--shape'
+				{...getObjectProps(object, 'pageObject pageObject--shape')}
 				viewBox='0 0 100 100'
 				preserveAspectRatio='none'
 				style={positionStyle(object)}
@@ -160,7 +177,12 @@ const BrewPage = (props)=>{
 		return null;
 	};
 
-	return <div className={props.className} id={`p${props.index + 1}`} data-index={props.index} ref={pageRef} style={props.style} {...props.attributes}>
+	const handlePageClick = (event)=>{
+		if(selection.enableObjectSelection && !event.target.closest?.('.pageObjectLayer .pageObject'))
+			selection.setSelectedObjectId(null);
+	};
+
+	return <div className={props.className} id={`p${props.index + 1}`} data-index={props.index} ref={pageRef} style={props.style} {...props.attributes} onClick={handlePageClick}>
 	         <div className='columnWrapper' dangerouslySetInnerHTML={{ __html: cleanText }} />
 	         <div className='pageObjectLayer'>
 	           {props.objects.map(renderPageObject)}
@@ -184,6 +206,7 @@ const BrewRenderer = (props)=>{
 		errors                     : [],
 		currentEditorCursorPageNum : 1,
 		themeBundle                : {},
+		enableObjectSelection      : false,
 		onPageChange               : ()=>{},
 		...props
 	};
@@ -194,6 +217,7 @@ const BrewRenderer = (props)=>{
 	const [visiblePages, setVisiblePages] = useState([]);
 	const [centerPage, setCenterPage] = useState(1);
 	const [headerState, setHeaderState] = useState(false);
+	const [selectedObjectId, setSelectedObjectId] = useState(null);
 
 	const [state, setState] = useState({
 		isMounted  : false,
@@ -214,6 +238,11 @@ const BrewRenderer = (props)=>{
 		const toolbarState = JSON.parse(window.localStorage.getItem(TOOLBAR_STATE_KEY));
 		toolbarState &&	setDisplayOptions(toolbarState);
 	}, []);
+
+	useEffect(()=>{
+		if(!props.enableObjectSelection)
+			setSelectedObjectId(null);
+	}, [props.enableObjectSelection]);
 
 	if(props.renderer == 'legacy') {
 		rawPages = props.text.split(PAGEBREAK_REGEX_LEGACY);
@@ -399,6 +428,11 @@ const BrewRenderer = (props)=>{
 
 	const renderedStyle = useMemo(()=>renderStyle(), [props.style, props.themeBundle]);
 	renderedPages = useMemo(()=>renderPages(), [props.text, props.pageObjects, centerPage, displayOptions]);
+	const pageObjectSelection = useMemo(()=>({
+		enableObjectSelection : props.enableObjectSelection,
+		selectedObjectId      : selectedObjectId,
+		setSelectedObjectId
+	}), [props.enableObjectSelection, selectedObjectId]);
 
 	return (
 		<>
@@ -420,30 +454,32 @@ const BrewRenderer = (props)=>{
 			<ToolBar displayOptions={displayOptions} onDisplayOptionsChange={handleDisplayOptionsChange} visiblePages={visiblePages.length > 0 ? visiblePages : [centerPage]} totalPages={rawPages.length} headerState={headerState} setHeaderState={setHeaderState}/>
 
 			{/*render in iFrame so broken code doesn't crash the site.*/}
-			<Frame id='BrewRenderer'  title='Rendered Brew Content' initialContent={INITIAL_CONTENT}
-				style={{ width: '100%', height: '100%', visibility: state.visibility }}
-				contentDidMount={frameDidMount}
-				onClick={emitClick}
-				sandbox='allow-same-origin allow-modals allow-top-navigation'
-			>
-				<div className='brewRenderer'
-					onKeyDown={handleControlKeys}
-					tabIndex={-1}
+			<PageObjectSelectionContext.Provider value={pageObjectSelection}>
+				<Frame id='BrewRenderer'  title='Rendered Brew Content' initialContent={INITIAL_CONTENT}
+					style={{ width: '100%', height: '100%', visibility: state.visibility }}
+					contentDidMount={frameDidMount}
+					onClick={emitClick}
+					sandbox='allow-same-origin allow-modals allow-top-navigation'
 				>
+					<div className='brewRenderer'
+						onKeyDown={handleControlKeys}
+						tabIndex={-1}
+					>
 
-					{/* Apply CSS from Style tab and render pages from Markdown tab */}
-					{state.isMounted
-						&&
-						<>
-							{renderedStyle}
-							<div className={`pages ${displayOptions.startOnRight ? 'recto' : 'verso'}	${displayOptions.spread}`} lang={`${props.lang || 'en'}`} style={pagesStyle} ref={pagesRef}>
-								{renderedPages}
-							</div>
-						</>
-					}
-				</div>
-				{headerState ? <HeaderNav ref={pagesRef} /> : <></>}
-			</Frame>
+						{/* Apply CSS from Style tab and render pages from Markdown tab */}
+						{state.isMounted
+							&&
+							<>
+								{renderedStyle}
+								<div className={`pages ${displayOptions.startOnRight ? 'recto' : 'verso'}	${displayOptions.spread}`} lang={`${props.lang || 'en'}`} style={pagesStyle} ref={pagesRef}>
+									{renderedPages}
+								</div>
+							</>
+						}
+					</div>
+					{headerState ? <HeaderNav ref={pagesRef} /> : <></>}
+				</Frame>
+			</PageObjectSelectionContext.Provider>
 		</>
 	);
 };

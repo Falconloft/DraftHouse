@@ -79,6 +79,16 @@
 	pointer-events : none;
 }
 
+.pageObject--selectable {
+	pointer-events : auto;
+	cursor         : pointer;
+}
+
+.pageObject--selected {
+	outline        : 2px solid #2684FF;
+	outline-offset : 2px;
+}
+
 .pageObject--text {
 	display       : flex;
 	overflow      : hidden;
@@ -98,6 +108,7 @@
 
 @media print {
 	.toolBar { display : none; }
+	.pageObject--selected { outline : none !important; }
 	.brewRenderer {
 		height     : 100%;
 		padding    : unset;
