@@ -2,7 +2,7 @@
 import brewRendererStylesUrl from './brewRenderer.less?url';
 import headerNavStylesUrl from './headerNav/headerNav.less?url';
 import './brewRenderer.less';
-import React, { createContext, useContext, useState, useRef, useMemo, useEffect } from 'react';
+import React, { createContext, useContext, useState, useRef, useMemo, useEffect, useCallback } from 'react';
 import _ from 'lodash';
 
 import MarkdownLegacy from '@shared/markdownLegacy.js';
@@ -29,8 +29,27 @@ const EMPTY_PAGE_OBJECTS = [];
 const PageObjectSelectionContext = createContext({
 	enableObjectSelection : false,
 	selectedObjectId      : null,
-	setSelectedObjectId   : ()=>{}
+	pageObjects           : null,
+	setSelectedObjectId   : ()=>{},
+	onObjectPointerDown   : ()=>{}
 });
+
+const clamp = (value, min, max)=>Math.min(max, Math.max(min, value));
+
+const getIframePoint = (pointerEvent, sourceWindow, frameWindow, frameElement)=>{
+	if(sourceWindow === frameWindow)
+		return { x: pointerEvent.clientX, y: pointerEvent.clientY };
+
+	const frameRect = frameElement.getBoundingClientRect();
+	const scaleX = frameRect.width / frameElement.offsetWidth;
+	const scaleY = frameRect.height / frameElement.offsetHeight;
+	if(!scaleX || !scaleY) return null;
+
+	return {
+		x : (pointerEvent.clientX - frameRect.left) / scaleX - frameElement.clientLeft,
+		y : (pointerEvent.clientY - frameRect.top) / scaleY - frameElement.clientTop
+	};
+};
 
 const INITIAL_CONTENT = dedent`
 	<!DOCTYPE html><html><head>
@@ -100,10 +119,14 @@ const BrewPage = (props)=>{
 		className : [
 			className,
 			selection.enableObjectSelection && 'pageObject--selectable',
-			selection.enableObjectSelection && selection.selectedObjectId === object.id && 'pageObject--selected'
+			selection.enableObjectSelection && selection.selectedObjectId === object.id && 'pageObject--selected',
+			selection.enableObjectSelection && selection.selectedObjectId === object.id && !object.locked && 'pageObject--draggable'
 		].filter(Boolean).join(' '),
 		onClick : selection.enableObjectSelection
 			? ()=>selection.setSelectedObjectId(object.id)
+			: undefined,
+		onPointerDown : selection.enableObjectSelection
+			? (event)=>selection.onObjectPointerDown(object, event)
 			: undefined
 	});
 
@@ -140,6 +163,7 @@ const BrewPage = (props)=>{
 				{...getObjectProps(object, 'pageObject pageObject--image')}
 				src={object.image.src}
 				alt={object.image.alt || ''}
+				draggable={selection.enableObjectSelection ? false : undefined}
 				style={{
 					...positionStyle(object),
 					objectFit : object.image.fit || 'contain'
@@ -181,11 +205,14 @@ const BrewPage = (props)=>{
 		if(selection.enableObjectSelection && !event.target.closest?.('.pageObjectLayer .pageObject'))
 			selection.setSelectedObjectId(null);
 	};
+	const pageObjects = Array.isArray(selection.pageObjects)
+		? selection.pageObjects.filter((object)=>object.page === pageNum)
+		: props.objects;
 
 	return <div className={props.className} id={`p${props.index + 1}`} data-index={props.index} ref={pageRef} style={props.style} {...props.attributes} onClick={handlePageClick}>
 	         <div className='columnWrapper' dangerouslySetInnerHTML={{ __html: cleanText }} />
 	         <div className='pageObjectLayer'>
-	           {props.objects.map(renderPageObject)}
+	           {pageObjects.map(renderPageObject)}
 	         </div>
 	       </div>;
 };
@@ -207,6 +234,7 @@ const BrewRenderer = (props)=>{
 		currentEditorCursorPageNum : 1,
 		themeBundle                : {},
 		enableObjectSelection      : false,
+		onPageObjectPositionChange : undefined,
 		onPageChange               : ()=>{},
 		...props
 	};
@@ -218,6 +246,7 @@ const BrewRenderer = (props)=>{
 	const [centerPage, setCenterPage] = useState(1);
 	const [headerState, setHeaderState] = useState(false);
 	const [selectedObjectId, setSelectedObjectId] = useState(null);
+	const activeDragRef = useRef(null);
 
 	const [state, setState] = useState({
 		isMounted  : false,
@@ -242,7 +271,139 @@ const BrewRenderer = (props)=>{
 	useEffect(()=>{
 		if(!props.enableObjectSelection)
 			setSelectedObjectId(null);
+		activeDragRef.current?.cancel();
 	}, [props.enableObjectSelection]);
+
+	useEffect(()=>{
+		const cancelActiveDrag = ()=>activeDragRef.current?.cancel();
+		document.addEventListener('print:startprep', cancelActiveDrag);
+		window.addEventListener('beforeprint', cancelActiveDrag);
+		return ()=>{
+			document.removeEventListener('print:startprep', cancelActiveDrag);
+			window.removeEventListener('beforeprint', cancelActiveDrag);
+			cancelActiveDrag();
+		};
+	}, []);
+
+	const handleObjectPointerDown = useCallback((object, event)=>{
+		if(!props.enableObjectSelection ||
+			selectedObjectId !== object.id ||
+			object.locked ||
+			event.button !== 0 ||
+			event.isPrimary === false ||
+			activeDragRef.current ||
+			typeof props.onPageObjectPositionChange !== 'function') {
+			return;
+		}
+
+		const target = event.currentTarget;
+		const pageObjectLayer = target.closest('.pageObjectLayer');
+		const pageRect = pageObjectLayer?.getBoundingClientRect();
+		const frameWindow = target.ownerDocument.defaultView;
+		const frameElement = frameWindow?.frameElement;
+		if(!pageRect?.width || !pageRect.height || !frameWindow || !frameElement) return;
+
+		const pointerId = event.pointerId;
+		const startClientX = event.clientX;
+		const startClientY = event.clientY;
+		const parsedLeft = Number.parseFloat(target.style.left) / 100;
+		const parsedTop = Number.parseFloat(target.style.top) / 100;
+		const startX = Number.isFinite(parsedLeft) ? parsedLeft : object.x;
+		const startY = Number.isFinite(parsedTop) ? parsedTop : object.y;
+		const originalLeft = target.style.left;
+		const originalTop = target.style.top;
+		const drag = {
+			x      : startX,
+			y      : startY,
+			cancel : null
+		};
+
+		if(typeof target.setPointerCapture === 'function')
+			target.setPointerCapture(pointerId);
+
+		const updatePreview = (pointerEvent, sourceWindow)=>{
+			const point = getIframePoint(pointerEvent, sourceWindow, frameWindow, frameElement);
+			if(!point) return;
+
+			drag.x = clamp(startX + (point.x - startClientX) / pageRect.width, 0, 1 - object.width);
+			drag.y = clamp(startY + (point.y - startClientY) / pageRect.height, 0, 1 - object.height);
+			target.style.left = `${drag.x * 100}%`;
+			target.style.top = `${drag.y * 100}%`;
+		};
+
+		const removeListeners = ()=>{
+			frameWindow.removeEventListener('pointermove', handleFrameMove);
+			frameWindow.removeEventListener('pointerup', handleFrameUp);
+			frameWindow.removeEventListener('pointercancel', handleCancel);
+			frameWindow.removeEventListener('beforeprint', handleCancel);
+			target.removeEventListener('lostpointercapture', handleCancel);
+			if(frameWindow !== window) {
+				window.removeEventListener('pointermove', handleParentMove);
+				window.removeEventListener('pointerup', handleParentUp);
+				window.removeEventListener('pointercancel', handleCancel);
+				window.removeEventListener('blur', handleCancel);
+			}
+		};
+
+		const cleanup = (restoreOriginal)=>{
+			if(activeDragRef.current !== drag) return;
+			activeDragRef.current = null;
+			removeListeners();
+			target.classList.remove('pageObject--dragging');
+			if(restoreOriginal) {
+				target.style.left = originalLeft;
+				target.style.top = originalTop;
+			}
+			if(target.hasPointerCapture?.(pointerId))
+				target.releasePointerCapture(pointerId);
+		};
+
+		const handleFrameMove = (pointerEvent)=>{
+			if(pointerEvent.pointerId !== pointerId || activeDragRef.current !== drag) return;
+			if(pointerEvent.cancelable) pointerEvent.preventDefault();
+			updatePreview(pointerEvent, frameWindow);
+		};
+		const handleParentMove = (pointerEvent)=>{
+			if(pointerEvent.pointerId !== pointerId || activeDragRef.current !== drag) return;
+			if(pointerEvent.cancelable) pointerEvent.preventDefault();
+			updatePreview(pointerEvent, window);
+		};
+		const handleFrameUp = (pointerEvent)=>{
+			if(pointerEvent.pointerId !== pointerId || activeDragRef.current !== drag) return;
+			updatePreview(pointerEvent, frameWindow);
+			const { x, y } = drag;
+			cleanup(false);
+			if(x !== startX || y !== startY)
+				props.onPageObjectPositionChange(object.id, { x, y });
+		};
+		const handleParentUp = (pointerEvent)=>{
+			if(pointerEvent.pointerId !== pointerId || activeDragRef.current !== drag) return;
+			updatePreview(pointerEvent, window);
+			const { x, y } = drag;
+			cleanup(false);
+			if(x !== startX || y !== startY)
+				props.onPageObjectPositionChange(object.id, { x, y });
+		};
+		const handleCancel = (pointerEvent)=>{
+			if(pointerEvent?.pointerId !== undefined && pointerEvent.pointerId !== pointerId) return;
+			cleanup(true);
+		};
+
+		drag.cancel = ()=>cleanup(true);
+		activeDragRef.current = drag;
+		target.classList.add('pageObject--dragging');
+		frameWindow.addEventListener('pointermove', handleFrameMove, { passive: false });
+		frameWindow.addEventListener('pointerup', handleFrameUp);
+		frameWindow.addEventListener('pointercancel', handleCancel);
+		frameWindow.addEventListener('beforeprint', handleCancel);
+		target.addEventListener('lostpointercapture', handleCancel);
+		if(frameWindow !== window) {
+			window.addEventListener('pointermove', handleParentMove, { passive: false });
+			window.addEventListener('pointerup', handleParentUp);
+			window.addEventListener('pointercancel', handleCancel);
+			window.addEventListener('blur', handleCancel);
+		}
+	}, [props.enableObjectSelection, props.onPageObjectPositionChange, selectedObjectId]);
 
 	if(props.renderer == 'legacy') {
 		rawPages = props.text.split(PAGEBREAK_REGEX_LEGACY);
@@ -431,8 +592,10 @@ const BrewRenderer = (props)=>{
 	const pageObjectSelection = useMemo(()=>({
 		enableObjectSelection : props.enableObjectSelection,
 		selectedObjectId      : selectedObjectId,
-		setSelectedObjectId
-	}), [props.enableObjectSelection, selectedObjectId]);
+		pageObjects           : props.pageObjects,
+		setSelectedObjectId,
+		onObjectPointerDown   : handleObjectPointerDown
+	}), [props.enableObjectSelection, props.pageObjects, selectedObjectId, handleObjectPointerDown]);
 
 	return (
 		<>

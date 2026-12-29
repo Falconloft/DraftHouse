@@ -89,6 +89,14 @@
 	outline-offset : 2px;
 }
 
+.pageObject--draggable {
+	touch-action : none;
+	cursor       : grab;
+	user-select  : none;
+}
+
+.pageObject--dragging { cursor : grabbing; }
+
 .pageObject--text {
 	display       : flex;
 	overflow      : hidden;
@@ -109,6 +117,7 @@
 @media print {
 	.toolBar { display : none; }
 	.pageObject--selected { outline : none !important; }
+	.pageObject--dragging { cursor : auto; }
 	.brewRenderer {
 		height     : 100%;
 		padding    : unset;

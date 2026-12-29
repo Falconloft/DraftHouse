@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useEffectEvent, useRef } from 'react';
+import React, { useState, useEffect, useEffectEvent, useRef, useCallback } from 'react';
 import { printCurrentBrew, fetchThemeBundle } from '@shared/helpers.js';
 import _                                      from 'lodash';
 import { hbfm }                               from 'marked-hbfm';
@@ -281,6 +281,19 @@ const EditorPage = (props)=>{
 	};
 
 	//TODO: Candidate for refactor/rename; used with history tool to load previous verion; may overlap with snippet injection or handleBrewChange
+	const handlePageObjectPositionChange = useCallback((objectId, position)=>setCurrentBrew((prevBrew)=>{
+		const pageObjects = prevBrew.pageObjects || [];
+		const object = pageObjects.find((pageObject)=>pageObject.id === objectId);
+		if(!object || object.locked) return prevBrew;
+
+		return {
+			...prevBrew,
+			pageObjects : pageObjects.map((pageObject)=>pageObject.id === objectId
+				? { ...pageObject, x: position.x, y: position.y }
+				: pageObject)
+		};
+	}), []);
+
 	const updateBrew = (newData)=>setCurrentBrew((prevBrew)=>({
 		...prevBrew,
 		style    : newData.style,
@@ -440,6 +453,7 @@ const EditorPage = (props)=>{
 						onPageChange={setCurrentBrewRendererPageNum}
 						currentEditorCursorPageNum={currentEditorCursorPageNum}
 						enableObjectSelection={true}
+						onPageObjectPositionChange={handlePageObjectPositionChange}
 						allowPrint={true} //TODO: candidate for cleanup in brewRenderer. Homepage only place where allowPrint = false. Vote OK to allow print everywhere
 					/>
 				</SplitPane>
