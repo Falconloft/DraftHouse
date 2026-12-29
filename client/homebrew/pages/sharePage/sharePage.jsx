@@ -148,6 +148,7 @@ const SharePage = (props)=>{
 				<BrewRenderer
 					text={currentBrew.text}
 					style={currentBrew.style}
+					pageObjects={currentBrew.pageObjects}
 					lang={currentBrew.lang}
 					renderer={currentBrew.renderer}
 					theme={currentBrew.theme}

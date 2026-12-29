@@ -25,6 +25,7 @@ const PAGEBREAK_REGEX_LEGACY = /\\page(?:break)?/m;
 const COLUMNBREAK_REGEX_LEGACY = /\\column(:?break)?/m;
 
 const TOOLBAR_STATE_KEY = 'HB_renderer_toolbarState';
+const EMPTY_PAGE_OBJECTS = [];
 
 const INITIAL_CONTENT = dedent`
 	<!DOCTYPE html><html><head>
@@ -41,6 +42,7 @@ const BrewPage = (props)=>{
 	props = {
 		contents : '',
 		index    : 0,
+		objects  : EMPTY_PAGE_OBJECTS,
 		...props
 	};
 	const pageRef   = useRef(null);
@@ -76,8 +78,93 @@ const BrewPage = (props)=>{
 		};
 	}, []);
 
+	const positionStyle = (object)=>({
+		position  : 'absolute',
+		left      : `${object.x * 100}%`,
+		top       : `${object.y * 100}%`,
+		width     : `${object.width * 100}%`,
+		height    : `${object.height * 100}%`,
+		transform : object.rotation ? `rotate(${object.rotation}deg)` : undefined,
+		zIndex    : object.zIndex ?? 0,
+		display   : object.visible === false ? 'none' : undefined,
+		boxSizing : 'border-box'
+	});
+
+	const renderPageObject = (object)=>{
+		if(object.type === 'text' && object.textBox) {
+			const textBox = object.textBox;
+			const verticalAlign = {
+				top    : 'flex-start',
+				middle : 'center',
+				bottom : 'flex-end'
+			}[textBox.verticalAlign] || 'flex-start';
+
+			return <div
+				key={object.id}
+				className='pageObject pageObject--text'
+				style={{
+					...positionStyle(object),
+					display       : object.visible === false ? 'none' : 'flex',
+					fontFamily    : textBox.fontFamily || 'sans-serif',
+					fontSize      : `${textBox.fontSize ?? 12}pt`,
+					fontWeight    : textBox.fontWeight || 'normal',
+					fontStyle     : textBox.fontStyle || 'normal',
+					color         : textBox.color || '#000000',
+					textAlign     : textBox.align || 'left',
+					alignItems    : verticalAlign,
+					padding       : `${textBox.padding ?? 0}pt`
+				}}
+			>{textBox.content || ''}</div>;
+		}
+
+		if(object.type === 'image' && object.image?.src) {
+			return <img
+				key={object.id}
+				className='pageObject pageObject--image'
+				src={object.image.src}
+				alt={object.image.alt || ''}
+				style={{
+					...positionStyle(object),
+					objectFit : object.image.fit || 'contain'
+				}}
+			/>;
+		}
+
+		if(object.type === 'shape' && object.shape) {
+			const shape = object.shape;
+			const common = {
+				fill            : shape.fill || 'transparent',
+				stroke          : shape.stroke || '#000000',
+				strokeWidth     : shape.strokeWidth ?? 1,
+				vectorEffect    : 'non-scaling-stroke'
+			};
+			let shapeElement;
+
+			if(shape.kind === 'rect') {
+				shapeElement = <rect x='0' y='0' width='100' height='100' {...common} />;
+			} else if(shape.kind === 'ellipse') {
+				shapeElement = <ellipse cx='50' cy='50' rx='50' ry='50' {...common} />;
+			} else if(shape.kind === 'line') {
+				shapeElement = <line x1='0' y1='0' x2='100' y2='100' {...common} />;
+			}
+
+			return <svg
+				key={object.id}
+				className='pageObject pageObject--shape'
+				viewBox='0 0 100 100'
+				preserveAspectRatio='none'
+				style={positionStyle(object)}
+			>{shapeElement}</svg>;
+		}
+
+		return null;
+	};
+
 	return <div className={props.className} id={`p${props.index + 1}`} data-index={props.index} ref={pageRef} style={props.style} {...props.attributes}>
 	         <div className='columnWrapper' dangerouslySetInnerHTML={{ __html: cleanText }} />
+	         <div className='pageObjectLayer'>
+	           {props.objects.map(renderPageObject)}
+	         </div>
 	       </div>;
 };
 
@@ -91,6 +178,7 @@ const BrewRenderer = (props)=>{
 	props = {
 		text                       : '',
 		style                      : '',
+		pageObjects                : EMPTY_PAGE_OBJECTS,
 		renderer                   : 'legacy',
 		lang                       : '',
 		errors                     : [],
@@ -101,6 +189,7 @@ const BrewRenderer = (props)=>{
 	};
 
 	const pagesRef = useRef(null);
+	const pageObjectsRef = useRef();
 
 	const [visiblePages, setVisiblePages] = useState([]);
 	const [centerPage, setCenterPage] = useState(1);
@@ -169,6 +258,9 @@ const BrewRenderer = (props)=>{
 	};
 
 	const renderPage = (pageText, index)=>{
+		const objects = Array.isArray(props.pageObjects)
+			? props.pageObjects.filter((object)=>object.page === index + 1)
+			: EMPTY_PAGE_OBJECTS;
 
 		let styles = {
 			...(!displayOptions.pageShadows ? { boxShadow: 'none' } : {})
@@ -181,7 +273,7 @@ const BrewRenderer = (props)=>{
 			pageText.replace(COLUMNBREAK_REGEX_LEGACY, '```\n````\n'); // Allow Legacy brews to use `\column(break)`
 			const html = MarkdownLegacy.render(pageText);
 
-			return <BrewPage className='page phb' index={index} key={index} contents={html} style={styles} onVisibilityChange={handlePageVisibilityChange} />;
+			return <BrewPage className='page phb' index={index} key={index} contents={html} style={styles} objects={objects} onVisibilityChange={handlePageVisibilityChange} />;
 		} else {
 			if(pageText.startsWith('\\page')) {
 				const firstLineTokens  = hbfm.marked.lexer(pageText.split('\n', 1)[0])[0].tokens;
@@ -214,13 +306,18 @@ const BrewRenderer = (props)=>{
 
 			const html = hbfm.render(pageText, index);
 
-			return <BrewPage className={classes} index={index} key={index} contents={html} style={styles} attributes={attributes} onVisibilityChange={handlePageVisibilityChange} />;
+			return <BrewPage className={classes} index={index} key={index} contents={html} style={styles} attributes={attributes} objects={objects} onVisibilityChange={handlePageVisibilityChange} />;
 		}
 	};
 
 	const renderPages = ()=>{
 		if(props.errors?.length)
 			return renderedPages;
+
+		if(pageObjectsRef.current !== props.pageObjects) {
+			renderedPages.length = 0;
+			pageObjectsRef.current = props.pageObjects;
+		}
 
 		if(rawPages.length != renderedPages.length) { // Re-render all pages when page count changes
 			renderedPages.length = 0;
@@ -301,7 +398,7 @@ const BrewRenderer = (props)=>{
 	};
 
 	const renderedStyle = useMemo(()=>renderStyle(), [props.style, props.themeBundle]);
-	renderedPages = useMemo(()=>renderPages(), [props.text, centerPage, displayOptions]);
+	renderedPages = useMemo(()=>renderPages(), [props.text, props.pageObjects, centerPage, displayOptions]);
 
 	return (
 		<>

@@ -38,6 +38,7 @@
 		}
 
 		& > :where(.page) {
+			position      : relative;
 			width         : 215.9mm;
 			height        : 279.4mm;
 			margin-right  : auto;
@@ -64,6 +65,33 @@
 		.columnSplit { margin-bottom : 100vh; }
 	}
 }
+
+.pageObjectLayer {
+	position       : absolute;
+	inset          : 0;
+	z-index        : 10;
+	pointer-events : none;
+}
+
+.pageObject {
+	position       : absolute;
+	box-sizing     : border-box;
+	pointer-events : none;
+}
+
+.pageObject--text {
+	display       : flex;
+	overflow      : hidden;
+	overflow-wrap : anywhere;
+	white-space   : pre-wrap;
+}
+
+.pageObject--image {
+	display    : block;
+	object-fit : contain;
+}
+
+.pageObject--shape { overflow : visible; }
 
 .pane { position : relative; }
 

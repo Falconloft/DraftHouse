@@ -433,6 +433,7 @@ const EditorPage = (props)=>{
 						lang={currentBrew.lang}
 						text={currentBrew.text}
 						style={currentBrew.style}
+						pageObjects={currentBrew.pageObjects}
 						renderer={currentBrew.renderer}
 						themeBundle={themeBundle}
 						errors={HTMLErrors}
