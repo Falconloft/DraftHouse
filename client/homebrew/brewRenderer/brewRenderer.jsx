@@ -26,6 +26,8 @@ const COLUMNBREAK_REGEX_LEGACY = /\\column(:?break)?/m;
 
 const TOOLBAR_STATE_KEY = 'HB_renderer_toolbarState';
 const EMPTY_PAGE_OBJECTS = [];
+const SNAP_STEP_X = 0.01;
+const SNAP_STEP_Y = 0.01;
 const PageObjectSelectionContext = createContext({
 	enableObjectSelection : false,
 	selectedObjectId      : null,
@@ -325,8 +327,12 @@ const BrewRenderer = (props)=>{
 			const point = getIframePoint(pointerEvent, sourceWindow, frameWindow, frameElement);
 			if(!point) return;
 
-			drag.x = clamp(startX + (point.x - startClientX) / pageRect.width, 0, 1 - object.width);
-			drag.y = clamp(startY + (point.y - startClientY) / pageRect.height, 0, 1 - object.height);
+			const x = startX + (point.x - startClientX) / pageRect.width;
+			const y = startY + (point.y - startClientY) / pageRect.height;
+			const shouldSnap = object.type === 'textFrame' || object.type === 'text' || pointerEvent.shiftKey;
+
+			drag.x = clamp(shouldSnap ? Math.round(x / SNAP_STEP_X) * SNAP_STEP_X : x, 0, 1 - object.width);
+			drag.y = clamp(shouldSnap ? Math.round(y / SNAP_STEP_Y) * SNAP_STEP_Y : y, 0, 1 - object.height);
 			target.style.left = `${drag.x * 100}%`;
 			target.style.top = `${drag.y * 100}%`;
 		};
