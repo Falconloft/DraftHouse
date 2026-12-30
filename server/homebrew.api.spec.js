@@ -59,6 +59,108 @@ describe('PageObject schema', ()=>{
 			await expect(brew.validate()).rejects.toMatchObject({ name: 'ValidationError' });
 		}
 	});
+
+	it('accepts image inspector values and legacy masks, and rejects invalid values', async()=>{
+		const validBrew = new HomebrewSchemaModel({
+			pageCount  : 1,
+			pageObjects : [{
+				id     : 'masked-image',
+				type   : 'image',
+				page   : 1,
+				x      : 0,
+				y      : 0,
+				width  : 0.5,
+				height : 0.5,
+				image  : {
+					src  : 'https://example.com/image.png',
+					mask : { src: '/assets/waterColorMasks/center/0001.webp', mode: 'clip' }
+				}
+			}, {
+				id     : 'tinted-watercolor',
+				type   : 'image',
+				page   : 1,
+				x      : 0.5,
+				y      : 0.5,
+				width  : 0.5,
+				height : 0.5,
+				image  : {
+					src  : '/assets/watercolor/watercolor1.png',
+					mask : {
+						src     : '/assets/watercolor/watercolor1.png',
+						mode    : 'tint',
+						color   : '#BBAD82',
+						opacity : 0.8
+					}
+				}
+			}, {
+				id     : 'inspected-image',
+				type   : 'image',
+				page   : 1,
+				x      : 0,
+				y      : 0,
+				width  : 0.5,
+				height : 0.5,
+				zIndex : -1,
+				image  : {
+					src: 'https://example.com/image.png',
+					mask: 'watercolor-center',
+					wrap: 'background',
+					crop: { x: 0.1, y: 0.1, width: 0.8, height: 0.8 }
+				}
+			}, {
+				id     : 'overlay-image',
+				type   : 'image',
+				page   : 1,
+				x      : 0.5,
+				y      : 0,
+				width  : 0.5,
+				height : 0.5,
+				zIndex : 10,
+				image  : {
+					src  : 'https://example.com/image.png',
+					wrap : 'overlay'
+				}
+			}]
+		});
+		const invalidBrew = new HomebrewSchemaModel({
+			pageCount: 1,
+			pageObjects : [{
+				id     : 'masked-image',
+				type   : 'image',
+				page   : 1,
+				x      : 0,
+				y      : 0,
+				width  : 0.5,
+				height : 0.5,
+				image  : {
+					src  : 'https://example.com/image.png',
+					mask : { src: 'javascript:alert(1)', mode: 'clip' }
+				}
+			}]
+		});
+		const invalidInspectorValues = new HomebrewSchemaModel({
+			pageCount: 1,
+			pageObjects : [{
+				id     : 'invalid-inspected-image',
+				type   : 'image',
+				page   : 1,
+				x      : 0,
+				y      : 0,
+				width  : 0.5,
+				height : 0.5,
+				image  : {
+					src  : 'https://example.com/image.png',
+					mask : 'unknown-mask',
+					wrap : 'wrap-around',
+					crop : { x: 0.5, y: 0, width: 0.6, height: 1 }
+				}
+			}]
+		});
+
+		await expect(validBrew.validate()).resolves.toBeUndefined();
+		await expect(invalidBrew.validate()).rejects.toMatchObject({ name: 'ValidationError' });
+		await expect(invalidInspectorValues.validate()).rejects.toMatchObject({ name: 'ValidationError' });
+	});
 });
 
 describe('Tests for api', ()=>{

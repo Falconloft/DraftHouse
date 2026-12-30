@@ -45,6 +45,7 @@
 			margin-bottom : 30px;
 			margin-left   : auto;
 			box-shadow    : 1px 4px 14px #000000;
+			isolation     : isolate;
 		}
 		*[id] { scroll-margin-top : 100px; }
 	}
@@ -66,10 +67,11 @@
 	}
 }
 
+.columnWrapper { position : relative; }
+
 .pageObjectLayer {
 	position       : absolute;
 	inset          : 0;
-	z-index        : 10;
 	pointer-events : none;
 }
 
@@ -132,8 +134,44 @@
 }
 
 .pageObject--image {
-	display    : block;
-	object-fit : contain;
+	display : block;
+}
+
+.pageObjectImageViewport {
+	position : absolute;
+	inset    : 0;
+	overflow : hidden;
+}
+
+.pageObjectImage {
+	position        : absolute;
+	inset           : 0;
+	display         : block;
+	width           : 100%;
+	max-width       : none !important;
+	height          : 100%;
+	max-height      : none !important;
+	pointer-events  : none;
+	user-select     : none;
+}
+
+.pageObjectImage--tint {
+	inset            : 0;
+	background-color : #BBAD82;
+}
+
+.pageObjectCropBox {
+	position       : absolute;
+	box-sizing     : border-box;
+	pointer-events : none;
+	outline        : 1px dashed #FFFFFF;
+	box-shadow     : 0 0 0 1px #2684FF;
+}
+
+.pageObjectCropHandle {
+	width      : 8px;
+	height     : 8px;
+	background : #FFFFFF;
 }
 
 .pageObject--shape { overflow : visible; }
@@ -146,6 +184,7 @@
 	.pageObject--selected { outline : none !important; }
 	.pageObject--dragging { cursor : auto; }
 	.pageObjectResizeBox { display : none !important; }
+	.pageObjectCropBox { display : none !important; }
 	.brewRenderer {
 		height     : 100%;
 		padding    : unset;

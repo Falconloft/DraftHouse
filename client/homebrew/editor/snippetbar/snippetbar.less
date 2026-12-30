@@ -142,6 +142,20 @@
 		reading-order   : 1;
 	}
 
+	.insertImageAction {
+		display      : flex;
+		align-items  : center;
+		width        : max-content;
+		margin-right : 4px;
+
+		.menu-item {
+			width            : max-content;
+			height           : 25px;
+			background-color : #C8D9EE;
+			&:hover { background-color : #AFC7E4; }
+		}
+	}
+
 	// removed caret for top level items, by request (makes buttons too wide).
 	.menu-wrapper .menu-item:is(.snippets > .menu-wrapper > .menu-item):first-child .caret { display : none; }
 

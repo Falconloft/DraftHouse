@@ -30,6 +30,28 @@ const SNAP_STEP_X = 0.01;
 const SNAP_STEP_Y = 0.01;
 const MIN_OBJECT_WIDTH = 0.05;
 const MIN_OBJECT_HEIGHT = 0.02;
+const MIN_CROP_SIZE = 0.05;
+const CORNER_MASK_ASSET_COUNT = 37;
+const IMAGE_MASK_CORNERS = {
+	'corner-tl' : 'left top',
+	'corner-tr' : 'right top',
+	'corner-bl' : 'left bottom',
+	'corner-br' : 'right bottom'
+};
+const IMAGE_MASK_ASSETS = {
+	splatter            : '/assets/watercolor/watercolor1.png',
+	'watercolor-center' : '/assets/waterColorMasks/center/0001.webp',
+	'edge-left'         : '/assets/waterColorMasks/edge/0001.webp',
+	'edge-right'        : '/assets/waterColorMasks/edge/0002.webp',
+	'edge-top'          : '/assets/waterColorMasks/edge/0003.webp',
+	'edge-bottom'       : '/assets/waterColorMasks/edge/0004.webp'
+};
+const IMAGE_MASK_EDGE_ROTATIONS = {
+	'edge-left'   : 90,
+	'edge-right'  : 270,
+	'edge-top'    : 180,
+	'edge-bottom' : 0
+};
 const RESIZE_HANDLES = [
 	{ name: 'top-left', horizontal: -1, vertical: -1 },
 	{ name: 'top-center', horizontal: 0, vertical: -1 },
@@ -46,10 +68,54 @@ const PageObjectSelectionContext = createContext({
 	pageObjects               : null,
 	setSelectedObjectId       : ()=>{},
 	onObjectPointerDown       : ()=>{},
-	onObjectResizePointerDown : ()=>{}
+	onObjectResizePointerDown : ()=>{},
+	onObjectCropPointerDown   : ()=>{},
+	onPageObjectChange        : ()=>{},
+	onPageObjectDelete        : ()=>{},
+	onImageLoad               : ()=>{},
+	croppingObjectId          : null,
+	setCroppingObjectId       : ()=>{}
 });
 
 const clamp = (value, min, max)=>Math.min(max, Math.max(min, value));
+
+const getCropBounds = (crop)=>{
+	const width = clamp(crop?.width ?? 1, MIN_CROP_SIZE, 1);
+	const height = clamp(crop?.height ?? 1, MIN_CROP_SIZE, 1);
+	const x = clamp(crop?.x ?? 0, 0, 1 - width);
+	const y = clamp(crop?.y ?? 0, 0, 1 - height);
+	return {
+		x,
+		y,
+		width,
+		height
+	};
+};
+
+const getCropClipPath = ({ x, y, width, height })=>`inset(${y * 100}% ${(1 - x - width) * 100}% ${(1 - y - height) * 100}% ${x * 100}%)`;
+
+const getImageMaskStyle = (mask, cornerMaskSrc)=>{
+	const src = mask && typeof mask === 'object' && mask.src
+		? mask.src
+		: cornerMaskSrc || IMAGE_MASK_ASSETS[mask];
+	if(!src) return {};
+
+	const corner = IMAGE_MASK_CORNERS[mask];
+	const maskImage = `url("${src}")`;
+	const maskSize = corner ? '200% 200%' : '100% 100%';
+	const maskPosition = corner || 'center';
+	return {
+		maskImage           : maskImage,
+		WebkitMaskImage     : maskImage,
+		maskMode            : 'alpha',
+		maskSize            : maskSize,
+		WebkitMaskSize      : maskSize,
+		maskPosition        : maskPosition,
+		WebkitMaskPosition  : maskPosition,
+		maskRepeat          : 'no-repeat',
+		WebkitMaskRepeat    : 'no-repeat'
+	};
+};
 
 const getIframePoint = (pointerEvent, sourceWindow, frameWindow, frameElement)=>{
 	if(sourceWindow === frameWindow)
@@ -88,6 +154,7 @@ const BrewPage = (props)=>{
 	const cleanText = safeHTML(props.contents);
 	const pageNum   = props.index + 1;
 	const selection = useContext(PageObjectSelectionContext);
+	const cornerMaskAssetsRef = useRef(new Map());
 
 	useEffect(()=>{
 		if(!pageRef.current) return;
@@ -130,21 +197,26 @@ const BrewPage = (props)=>{
 		boxSizing : 'border-box'
 	});
 
-	const getObjectProps = (object, className)=>({
-		id        : selection.enableObjectSelection ? `pageObject-${object.page}-${object.id}` : undefined,
-		className : [
-			className,
-			selection.enableObjectSelection && 'pageObject--selectable',
-			selection.enableObjectSelection && selection.selectedObjectId === object.id && 'pageObject--selected',
-			selection.enableObjectSelection && selection.selectedObjectId === object.id && !object.locked && 'pageObject--draggable'
-		].filter(Boolean).join(' '),
-		onClick : selection.enableObjectSelection
-			? ()=>selection.setSelectedObjectId(object.id)
-			: undefined,
-		onPointerDown : selection.enableObjectSelection
-			? (event)=>selection.onObjectPointerDown(object, event)
-			: undefined
-	});
+	const getObjectProps = (object, className)=>{
+		const imageMask = typeof object.image?.mask === 'string' ? object.image.mask : null;
+		return {
+			id        : selection.enableObjectSelection ? `pageObject-${object.page}-${object.id}` : undefined,
+			className : [
+				className,
+				object.type === 'image' && `pageObject--${object.image.wrap || 'wrap-right'}`,
+				imageMask && imageMask !== 'none' && `pageObject--mask-${imageMask}`,
+				selection.enableObjectSelection && 'pageObject--selectable',
+				selection.enableObjectSelection && selection.selectedObjectId === object.id && 'pageObject--selected',
+				selection.enableObjectSelection && selection.selectedObjectId === object.id && !object.locked && 'pageObject--draggable'
+			].filter(Boolean).join(' '),
+			onClick : selection.enableObjectSelection
+				? ()=>selection.setSelectedObjectId(object.id)
+				: undefined,
+			onPointerDown : selection.enableObjectSelection
+				? (event)=>selection.onObjectPointerDown(object, event)
+				: undefined
+		};
+	};
 
 	const renderPageObject = (object)=>{
 		if(object.type === 'text' && object.textBox) {
@@ -174,17 +246,105 @@ const BrewPage = (props)=>{
 		}
 
 		if(object.type === 'image' && object.image?.src) {
-			return <img
+			const mask = object.image.mask;
+			const crop = getCropBounds(object.image.crop);
+			const edgeRotation = IMAGE_MASK_EDGE_ROTATIONS[mask];
+			const edgeMaskId = edgeRotation === undefined ? null : `pageObject-edgeMask-${props.index}-${object.id}`;
+			let cornerMaskSrc;
+			if(IMAGE_MASK_CORNERS[mask]) {
+				const cacheKey = `${object.id}:${mask}`;
+				cornerMaskSrc = cornerMaskAssetsRef.current.get(cacheKey);
+				if(!cornerMaskSrc) {
+					const maskNumber = Math.floor(Math.random() * CORNER_MASK_ASSET_COUNT) + 1;
+					cornerMaskSrc = `/assets/waterColorMasks/corner/${String(maskNumber).padStart(4, '0')}.webp`;
+					cornerMaskAssetsRef.current.set(cacheKey, cornerMaskSrc);
+				}
+			}
+			const maskStyle = edgeMaskId ? {} : getImageMaskStyle(mask, cornerMaskSrc);
+			const imageStyle = {
+				...positionStyle(object),
+				...maskStyle
+			};
+			const imageMaskStyle = edgeMaskId ? {
+				maskImage           : `url(#${edgeMaskId})`,
+				WebkitMaskImage     : `url(#${edgeMaskId})`,
+				maskMode            : 'alpha',
+				WebkitMaskMode      : 'alpha',
+				maskSize            : '100% 100%',
+				WebkitMaskSize      : '100% 100%',
+				maskRepeat          : 'no-repeat',
+				WebkitMaskRepeat    : 'no-repeat'
+			} : {};
+			const cropViewportStyle = {
+				position : 'absolute',
+				inset    : 0,
+				overflow : 'hidden',
+				clipPath : getCropClipPath(crop)
+			};
+
+			if(mask && typeof mask === 'object' && mask.mode === 'tint') {
+				return <div
+					key={object.id}
+					{...getObjectProps(object, 'pageObject pageObject--image')}
+					style={imageStyle}
+				>
+					<div className='pageObjectImageViewport' style={cropViewportStyle}>
+						<div
+							className='pageObjectImage pageObjectImage--tint'
+							aria-hidden='true'
+							style={{
+								backgroundColor : mask.color || '#BBAD82',
+								opacity         : mask.opacity ?? 1
+							}}
+						/>
+					</div>
+				</div>;
+			}
+
+			return <div
 				key={object.id}
 				{...getObjectProps(object, 'pageObject pageObject--image')}
-				src={object.image.src}
-				alt={object.image.alt || ''}
-				draggable={selection.enableObjectSelection ? false : undefined}
-				style={{
-					...positionStyle(object),
-					objectFit : object.image.fit || 'contain'
-				}}
-			/>;
+				style={imageStyle}
+			>
+				{edgeMaskId && <svg
+					aria-hidden='true'
+					focusable='false'
+					style={{ position: 'absolute', width: 0, height: 0 }}
+				>
+					<defs>
+						<mask
+							id={edgeMaskId}
+							maskUnits='objectBoundingBox'
+							maskContentUnits='objectBoundingBox'
+							mask-type='alpha'
+							x='0'
+							y='0'
+							width='1'
+							height='1'
+						>
+							<image
+								href={IMAGE_MASK_ASSETS[mask]}
+								x='0'
+								y='0'
+								width='1'
+								height='1'
+								preserveAspectRatio='none'
+								transform={`rotate(${edgeRotation} 0.5 0.5)`}
+							/>
+						</mask>
+					</defs>
+				</svg>}
+				<div className='pageObjectImageViewport' style={cropViewportStyle}>
+					<img
+						className='pageObjectImage'
+						src={object.image.src}
+						alt={object.image.alt || ''}
+						draggable={selection.enableObjectSelection ? false : undefined}
+						onLoad={(event)=>selection.onImageLoad(object, event.currentTarget)}
+						style={{ objectFit: 'cover', ...imageMaskStyle }}
+					/>
+				</div>
+			</div>;
 		}
 
 		if(object.type === 'shape' && object.shape) {
@@ -220,7 +380,8 @@ const BrewPage = (props)=>{
 	const renderResizeControls = (object)=>{
 		if(!selection.enableObjectSelection ||
 			selection.selectedObjectId !== object.id ||
-			object.locked) {
+			object.locked ||
+			selection.croppingObjectId === object.id) {
 			return null;
 		}
 
@@ -244,8 +405,45 @@ const BrewPage = (props)=>{
 		</div>;
 	};
 
+	const renderCropControls = (object)=>{
+		if(!selection.enableObjectSelection ||
+			selection.selectedObjectId !== object.id ||
+			selection.croppingObjectId !== object.id ||
+			object.type !== 'image' ||
+			object.locked) {
+			return null;
+		}
+
+		const crop = getCropBounds(object.image.crop);
+		return <div
+			key={`${object.id}-crop`}
+			className='pageObjectCropBox'
+			style={{
+				...positionStyle(object),
+				left   : `${(object.x + object.width * crop.x) * 100}%`,
+				top    : `${(object.y + object.height * crop.y) * 100}%`,
+				width  : `${object.width * crop.width * 100}%`,
+				height : `${object.height * crop.height * 100}%`,
+				zIndex : 2147483647
+			}}
+			onClick={(event)=>event.stopPropagation()}
+		>
+			{RESIZE_HANDLES.map((handle)=><div
+				key={handle.name}
+				className={`pageObjectResizeHandle pageObjectCropHandle pageObjectResizeHandle--${handle.name}`}
+				style={{
+					left      : `${(handle.horizontal + 1) * 50}%`,
+					top       : `${(handle.vertical + 1) * 50}%`,
+					transform : 'translate(-50%, -50%)'
+				}}
+				onPointerDown={(event)=>selection.onObjectCropPointerDown(object, handle, event)}
+			/>)}
+		</div>;
+	};
+
 	const handlePageClick = (event)=>{
-		if(selection.enableObjectSelection && !event.target.closest?.('.pageObjectLayer .pageObject'))
+		if(selection.enableObjectSelection &&
+			!event.target.closest?.('.pageObjectLayer .pageObject'))
 			selection.setSelectedObjectId(null);
 	};
 	const pageObjects = Array.isArray(selection.pageObjects)
@@ -257,6 +455,7 @@ const BrewPage = (props)=>{
 	         <div className='pageObjectLayer'>
 	           {pageObjects.map(renderPageObject)}
 	           {pageObjects.map(renderResizeControls)}
+	           {pageObjects.map(renderCropControls)}
 	         </div>
 	       </div>;
 };
@@ -278,8 +477,14 @@ const BrewRenderer = (props)=>{
 		currentEditorCursorPageNum  : 1,
 		themeBundle                 : {},
 		enableObjectSelection       : false,
+		selectObjectId              : null,
 		onPageObjectPositionChange  : undefined,
 		onPageObjectDimensionChange : undefined,
+		onPageObjectChange          : undefined,
+		onPageObjectDelete          : undefined,
+		onObjectSelectionChange     : undefined,
+		croppingObjectId            : undefined,
+		onCroppingObjectChange      : undefined,
 		onPageChange                : ()=>{},
 		...props
 	};
@@ -291,6 +496,16 @@ const BrewRenderer = (props)=>{
 	const [centerPage, setCenterPage] = useState(1);
 	const [headerState, setHeaderState] = useState(false);
 	const [selectedObjectId, setSelectedObjectId] = useState(null);
+	const [internalCroppingObjectId, setInternalCroppingObjectId] = useState(null);
+	const croppingObjectId = props.croppingObjectId !== undefined
+		? props.croppingObjectId
+		: internalCroppingObjectId;
+	const setCroppingObjectId = useCallback((objectId)=>{
+		if(props.croppingObjectId !== undefined && props.onCroppingObjectChange)
+			props.onCroppingObjectChange(objectId);
+		else
+			setInternalCroppingObjectId(objectId);
+	}, [props.croppingObjectId, props.onCroppingObjectChange]);
 	const activeDragRef = useRef(null);
 
 	const [state, setState] = useState({
@@ -314,10 +529,72 @@ const BrewRenderer = (props)=>{
 	}, []);
 
 	useEffect(()=>{
-		if(!props.enableObjectSelection)
+		if(!props.enableObjectSelection) {
 			setSelectedObjectId(null);
+			setCroppingObjectId(null);
+		}
 		activeDragRef.current?.cancel();
 	}, [props.enableObjectSelection]);
+
+	useEffect(()=>{
+		props.onObjectSelectionChange?.(selectedObjectId);
+	}, [props.onObjectSelectionChange, selectedObjectId]);
+
+	useEffect(()=>{
+		if(props.enableObjectSelection && props.pageObjects?.some((object)=>object.id === props.selectObjectId))
+			setSelectedObjectId(props.selectObjectId);
+	}, [props.enableObjectSelection, props.pageObjects, props.selectObjectId]);
+
+	useEffect(()=>{
+		if(selectedObjectId && !props.pageObjects?.some((object)=>object.id === selectedObjectId)) {
+			setSelectedObjectId(null);
+			setCroppingObjectId(null);
+		}
+	}, [props.pageObjects, selectedObjectId]);
+
+	useEffect(()=>{
+		if(croppingObjectId && croppingObjectId !== selectedObjectId)
+			setCroppingObjectId(null);
+	}, [croppingObjectId, selectedObjectId]);
+
+	const handleImageLoad = useCallback((object, imageElement)=>{
+		const onDimensionChange = props.onPageObjectDimensionChange || props.onPageObjectChange;
+		if(!imageElement.naturalWidth || !imageElement.naturalHeight ||
+			imageElement.getAttribute('src') !== object.image.src ||
+			typeof onDimensionChange !== 'function') {
+			return;
+		}
+
+		const aspectRatio = imageElement.naturalWidth / imageElement.naturalHeight;
+		const width = Math.min(object.width, 1 - object.x, (1 - object.y) * aspectRatio);
+		const height = width / aspectRatio;
+		if(Math.abs(width - object.width) < 0.0001 && Math.abs(height - object.height) < 0.0001) return;
+
+		onDimensionChange(object.id, { width, height });
+	}, [props.onPageObjectChange, props.onPageObjectDimensionChange]);
+
+	useEffect(()=>{
+		if(!state.isMounted) return;
+		const frameDocument = document.getElementById('BrewRenderer')?.contentDocument;
+		if(!frameDocument) return;
+
+		const handleObjectDeleteKey = (event)=>{
+			if(!['Delete', 'Backspace'].includes(event.key) ||
+				event.target.closest?.('input, textarea, select, button, [contenteditable="true"]')) {
+				return;
+			}
+
+			const selectedObject = props.pageObjects?.find((object)=>object.id === selectedObjectId);
+			if(!selectedObject || selectedObject.locked || typeof props.onPageObjectDelete !== 'function') return;
+
+			event.preventDefault();
+			props.onPageObjectDelete(selectedObject.id);
+			setCroppingObjectId(null);
+		};
+
+		frameDocument.addEventListener('keydown', handleObjectDeleteKey);
+		return ()=>frameDocument.removeEventListener('keydown', handleObjectDeleteKey);
+	}, [state.isMounted, props.pageObjects, props.onPageObjectDelete, selectedObjectId]);
 
 	useEffect(()=>{
 		const cancelActiveDrag = ()=>activeDragRef.current?.cancel();
@@ -535,26 +812,53 @@ const BrewRenderer = (props)=>{
 					height = clamp(Math.round(height / SNAP_STEP_Y) * SNAP_STEP_Y, minHeight, maxHeight);
 			}
 
-			const keepAspectRatio = handle.horizontal !== 0 &&
-				handle.vertical !== 0 &&
-				startWidth > 0 &&
-				startHeight > 0 &&
-				(object.type === 'image' || pointerEvent.shiftKey);
-			if(keepAspectRatio) {
-				const widthScale = width / startWidth;
-				const heightScale = height / startHeight;
-				const scale = Math.abs(widthScale - 1) >= Math.abs(heightScale - 1)
-					? widthScale
-					: heightScale;
-				const minScale = Math.max(minWidth / startWidth, minHeight / startHeight);
-				const maxScale = Math.min(maxWidth / startWidth, maxHeight / startHeight);
-				const clampedScale = clamp(scale, minScale, maxScale);
+			const lockAspectRatio = object.type === 'image'
+				? !pointerEvent.altKey
+				: pointerEvent.shiftKey && handle.horizontal !== 0 && handle.vertical !== 0;
+			let nextX = handle.horizontal < 0 ? startX + startWidth - width : startX;
+			let nextY = handle.vertical < 0 ? startY + startHeight - height : startY;
+
+			if(lockAspectRatio && startWidth > 0 && startHeight > 0) {
+				const centerX = startX + startWidth / 2;
+				const centerY = startY + startHeight / 2;
+				const widthRoom = handle.horizontal === 0
+					? 2 * Math.min(centerX, 1 - centerX)
+					: maxWidth;
+				const heightRoom = handle.vertical === 0
+					? 2 * Math.min(centerY, 1 - centerY)
+					: maxHeight;
+				const minScale = Math.max(MIN_OBJECT_WIDTH / startWidth, MIN_OBJECT_HEIGHT / startHeight);
+				const maxScale = Math.max(minScale, Math.min(widthRoom / startWidth, heightRoom / startHeight));
+				let scale;
+				if(handle.horizontal !== 0 && handle.vertical !== 0) {
+					scale = Math.abs(width / startWidth - 1) >= Math.abs(height / startHeight - 1)
+						? width / startWidth
+						: height / startHeight;
+				} else if(handle.horizontal !== 0) {
+					scale = width / startWidth;
+				} else {
+					scale = height / startHeight;
+				}
+				const clampedScale = clamp(scale, Math.min(minScale, maxScale), maxScale);
 				width = startWidth * clampedScale;
 				height = startHeight * clampedScale;
+				if(handle.horizontal < 0)
+					nextX = startX + startWidth - width;
+				else if(handle.horizontal > 0)
+					nextX = startX;
+				else
+					nextX = centerX - width / 2;
+
+				if(handle.vertical < 0)
+					nextY = startY + startHeight - height;
+				else if(handle.vertical > 0)
+					nextY = startY;
+				else
+					nextY = centerY - height / 2;
 			}
 
-			resize.x = handle.horizontal < 0 ? startX + startWidth - width : startX;
-			resize.y = handle.vertical < 0 ? startY + startHeight - height : startY;
+			resize.x = clamp(nextX, 0, 1 - width);
+			resize.y = clamp(nextY, 0, 1 - height);
 			resize.width = width;
 			resize.height = height;
 
@@ -641,6 +945,160 @@ const BrewRenderer = (props)=>{
 			window.addEventListener('blur', handleCancel);
 		}
 	}, [props.enableObjectSelection, props.onPageObjectDimensionChange, selectedObjectId]);
+
+	const handleObjectCropPointerDown = useCallback((object, handle, event)=>{
+		if(!props.enableObjectSelection ||
+			selectedObjectId !== object.id ||
+			object.locked ||
+			event.button !== 0 ||
+			event.isPrimary === false ||
+			activeDragRef.current ||
+			typeof props.onPageObjectChange !== 'function') {
+			return;
+		}
+
+		event.preventDefault();
+		event.stopPropagation();
+
+		const handleElement = event.currentTarget;
+		const cropBoxElement = handleElement.parentElement;
+		const pageObjectLayer = cropBoxElement?.closest('.pageObjectLayer');
+		const objectElement = [...(pageObjectLayer?.querySelectorAll('.pageObject') || [])]
+			.find((element)=>element.id === `pageObject-${object.page}-${object.id}`);
+		const cropViewportElement = objectElement?.querySelector('.pageObjectImageViewport');
+		const pageRect = pageObjectLayer?.getBoundingClientRect();
+		const frameWindow = handleElement.ownerDocument.defaultView;
+		const frameElement = frameWindow?.frameElement;
+		if(!cropBoxElement || !cropViewportElement || !pageRect?.width || !pageRect.height || !frameWindow || !frameElement) return;
+
+		const pointerId = event.pointerId;
+		const startClientX = event.clientX;
+		const startClientY = event.clientY;
+		const startCrop = getCropBounds(object.image.crop);
+		const originalClipPath = cropViewportElement.style.clipPath;
+		const originalBoxStyle = {
+			left   : cropBoxElement.style.left,
+			top    : cropBoxElement.style.top,
+			width  : cropBoxElement.style.width,
+			height : cropBoxElement.style.height
+		};
+		const cropDrag = { ...startCrop, cancel: null };
+
+		if(typeof handleElement.setPointerCapture === 'function')
+			handleElement.setPointerCapture(pointerId);
+
+		const updateCropPreview = (pointerEvent, sourceWindow)=>{
+			const point = getIframePoint(pointerEvent, sourceWindow, frameWindow, frameElement);
+			if(!point) return;
+
+			const pointerDeltaX = point.x - startClientX;
+			const pointerDeltaY = point.y - startClientY;
+			const rotation = (object.rotation || 0) * Math.PI / 180;
+			const deltaX = (pointerDeltaX * Math.cos(rotation) + pointerDeltaY * Math.sin(rotation)) /
+				(object.width * pageRect.width);
+			const deltaY = (-pointerDeltaX * Math.sin(rotation) + pointerDeltaY * Math.cos(rotation)) /
+				(object.height * pageRect.height);
+			let { x, y, width, height } = startCrop;
+
+			if(handle.horizontal < 0) {
+				const right = startCrop.x + startCrop.width;
+				x = clamp(startCrop.x + deltaX, 0, right - MIN_CROP_SIZE);
+				width = right - x;
+			} else if(handle.horizontal > 0) {
+				width = clamp(startCrop.width + deltaX, MIN_CROP_SIZE, 1 - startCrop.x);
+			}
+
+			if(handle.vertical < 0) {
+				const bottom = startCrop.y + startCrop.height;
+				y = clamp(startCrop.y + deltaY, 0, bottom - MIN_CROP_SIZE);
+				height = bottom - y;
+			} else if(handle.vertical > 0) {
+				height = clamp(startCrop.height + deltaY, MIN_CROP_SIZE, 1 - startCrop.y);
+			}
+
+			Object.assign(cropDrag, { x, y, width, height });
+			cropViewportElement.style.clipPath = getCropClipPath(cropDrag);
+			cropBoxElement.style.left = `${(object.x + object.width * x) * 100}%`;
+			cropBoxElement.style.top = `${(object.y + object.height * y) * 100}%`;
+			cropBoxElement.style.width = `${object.width * width * 100}%`;
+			cropBoxElement.style.height = `${object.height * height * 100}%`;
+		};
+
+		const removeListeners = ()=>{
+			frameWindow.removeEventListener('pointermove', handleFrameMove);
+			frameWindow.removeEventListener('pointerup', handleFrameUp);
+			frameWindow.removeEventListener('pointercancel', handleCancel);
+			frameWindow.removeEventListener('beforeprint', handleCancel);
+			handleElement.removeEventListener('lostpointercapture', handleCancel);
+			if(frameWindow !== window) {
+				window.removeEventListener('pointermove', handleParentMove);
+				window.removeEventListener('pointerup', handleParentUp);
+				window.removeEventListener('pointercancel', handleCancel);
+				window.removeEventListener('blur', handleCancel);
+			}
+		};
+
+		const cleanup = (restoreOriginal)=>{
+			if(activeDragRef.current !== cropDrag) return;
+			activeDragRef.current = null;
+			removeListeners();
+			if(restoreOriginal) {
+				cropViewportElement.style.clipPath = originalClipPath;
+				Object.assign(cropBoxElement.style, originalBoxStyle);
+			}
+			if(handleElement.hasPointerCapture?.(pointerId))
+				handleElement.releasePointerCapture(pointerId);
+		};
+
+		const handleFrameMove = (pointerEvent)=>{
+			if(pointerEvent.pointerId !== pointerId || activeDragRef.current !== cropDrag) return;
+			if(pointerEvent.cancelable) pointerEvent.preventDefault();
+			updateCropPreview(pointerEvent, frameWindow);
+		};
+		const handleParentMove = (pointerEvent)=>{
+			if(pointerEvent.pointerId !== pointerId || activeDragRef.current !== cropDrag) return;
+			if(pointerEvent.cancelable) pointerEvent.preventDefault();
+			updateCropPreview(pointerEvent, window);
+		};
+		const handleFrameUp = (pointerEvent)=>{
+			if(pointerEvent.pointerId !== pointerId || activeDragRef.current !== cropDrag) return;
+			updateCropPreview(pointerEvent, frameWindow);
+			const { x, y, width, height } = cropDrag;
+			cleanup(false);
+			if(x !== startCrop.x || y !== startCrop.y || width !== startCrop.width || height !== startCrop.height)
+				props.onPageObjectChange(object.id, {
+					image : { ...object.image, crop: { x, y, width, height } }
+				});
+		};
+		const handleParentUp = (pointerEvent)=>{
+			if(pointerEvent.pointerId !== pointerId || activeDragRef.current !== cropDrag) return;
+			updateCropPreview(pointerEvent, window);
+			const { x, y, width, height } = cropDrag;
+			cleanup(false);
+			if(x !== startCrop.x || y !== startCrop.y || width !== startCrop.width || height !== startCrop.height)
+				props.onPageObjectChange(object.id, {
+					image : { ...object.image, crop: { x, y, width, height } }
+				});
+		};
+		const handleCancel = (pointerEvent)=>{
+			if(pointerEvent?.pointerId !== undefined && pointerEvent.pointerId !== pointerId) return;
+			cleanup(true);
+		};
+
+		cropDrag.cancel = ()=>cleanup(true);
+		activeDragRef.current = cropDrag;
+		frameWindow.addEventListener('pointermove', handleFrameMove, { passive: false });
+		frameWindow.addEventListener('pointerup', handleFrameUp);
+		frameWindow.addEventListener('pointercancel', handleCancel);
+		frameWindow.addEventListener('beforeprint', handleCancel);
+		handleElement.addEventListener('lostpointercapture', handleCancel);
+		if(frameWindow !== window) {
+			window.addEventListener('pointermove', handleParentMove, { passive: false });
+			window.addEventListener('pointerup', handleParentUp);
+			window.addEventListener('pointercancel', handleCancel);
+			window.addEventListener('blur', handleCancel);
+		}
+	}, [props.enableObjectSelection, props.onPageObjectChange, selectedObjectId]);
 
 	if(props.renderer == 'legacy') {
 		rawPages = props.text.split(PAGEBREAK_REGEX_LEGACY);
@@ -829,11 +1287,28 @@ const BrewRenderer = (props)=>{
 	const pageObjectSelection = useMemo(()=>({
 		enableObjectSelection     : props.enableObjectSelection,
 		selectedObjectId          : selectedObjectId,
+		croppingObjectId          : croppingObjectId,
 		pageObjects               : props.pageObjects,
 		setSelectedObjectId,
+		setCroppingObjectId,
 		onObjectPointerDown       : handleObjectPointerDown,
-		onObjectResizePointerDown : handleObjectResizePointerDown
-	}), [props.enableObjectSelection, props.pageObjects, selectedObjectId, handleObjectPointerDown, handleObjectResizePointerDown]);
+		onObjectResizePointerDown : handleObjectResizePointerDown,
+		onObjectCropPointerDown   : handleObjectCropPointerDown,
+		onPageObjectChange        : props.onPageObjectChange,
+		onPageObjectDelete        : props.onPageObjectDelete,
+		onImageLoad               : handleImageLoad
+	}), [
+		props.enableObjectSelection,
+		props.pageObjects,
+		props.onPageObjectChange,
+		props.onPageObjectDelete,
+		handleImageLoad,
+		selectedObjectId,
+		croppingObjectId,
+		handleObjectPointerDown,
+		handleObjectResizePointerDown,
+		handleObjectCropPointerDown
+	]);
 
 	return (
 		<>

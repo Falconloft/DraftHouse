@@ -69,6 +69,9 @@ const EditorPage = (props)=>{
 	const [currentEditorViewPageNum, setCurrentEditorViewPageNum] = useState(1);
 	const [currentEditorCursorPageNum, setCurrentEditorCursorPageNum] = useState(1);
 	const [currentBrewRendererPageNum, setCurrentBrewRendererPageNum] = useState(1);
+	const [objectSelectionRequest, setObjectSelectionRequest] = useState(null);
+	const [selectedPageObjectId, setSelectedPageObjectId] = useState(null);
+	const [croppingPageObjectId, setCroppingPageObjectId] = useState(null);
 
 	const unsavedChangesRef  = useRef(unsavedChanges); // onBeforeUnload lives outside React and needs ref to unsavedChanges
 	const warnUnsavedTimeout = useRef(null);           // timers live outside React and need ref to consistently track time
@@ -294,6 +297,51 @@ const EditorPage = (props)=>{
 		};
 	}), []);
 
+	const handlePageObjectDelete = useCallback((objectId)=>setCurrentBrew((prevBrew)=>{
+		const pageObjects = prevBrew.pageObjects || [];
+		const object = pageObjects.find((pageObject)=>pageObject.id === objectId);
+		if(!object || object.locked) return prevBrew;
+
+		return {
+			...prevBrew,
+			pageObjects : pageObjects.filter((pageObject)=>pageObject.id !== objectId)
+		};
+	}), []);
+
+	const handleAddPageObject = useCallback(()=>{
+		const id = crypto.randomUUID();
+		const pageObject = {
+			id,
+			type     : 'image',
+			page     : currentBrewRendererPageNum || 1,
+			x        : 0.2,
+			y        : 0.2,
+			width    : 0.35,
+			height   : 0.35,
+			rotation : 0,
+			zIndex   : 10,
+			image    : {
+				src  : 'https://via.placeholder.com/400x300',
+				alt  : '',
+				mask : 'none',
+				wrap : 'overlay',
+				crop : null
+			},
+			locked : false
+		};
+
+		setCurrentBrew((prevBrew)=>({
+			...prevBrew,
+			pageObjects : [...(prevBrew.pageObjects || []), pageObject]
+		}));
+		setSelectedPageObjectId(id);
+		setObjectSelectionRequest(id);
+	}, [currentBrewRendererPageNum]);
+
+	const handleToggleObjectCrop = useCallback((objectId)=>{
+		setCroppingPageObjectId((currentId)=>currentId === objectId ? null : objectId);
+	}, []);
+
 	const updateBrew = (newData)=>setCurrentBrew((prevBrew)=>({
 		...prevBrew,
 		style    : newData.style,
@@ -417,6 +465,9 @@ const EditorPage = (props)=>{
 			</a>
 		</>
 	);
+	const selectedImageObject = currentBrew.pageObjects?.find((object)=>{
+		return object.id === selectedPageObjectId && object.type === 'image';
+	}) || null;
 
 	return (
 		<div className= {`${pageName} sitePage`}>
@@ -441,6 +492,12 @@ const EditorPage = (props)=>{
 						currentEditorViewPageNum={currentEditorViewPageNum}
 						currentEditorCursorPageNum={currentEditorCursorPageNum}
 						currentBrewRendererPageNum={currentBrewRendererPageNum}
+						onAddPageObject={handleAddPageObject}
+						selectedImageObject={selectedImageObject}
+						croppingPageObjectId={croppingPageObjectId}
+						onPageObjectChange={handlePageObjectChange}
+						onPageObjectDelete={handlePageObjectDelete}
+						onToggleObjectCrop={handleToggleObjectCrop}
 					/>
 					<BrewRenderer
 						lang={currentBrew.lang}
@@ -453,8 +510,14 @@ const EditorPage = (props)=>{
 						onPageChange={setCurrentBrewRendererPageNum}
 						currentEditorCursorPageNum={currentEditorCursorPageNum}
 						enableObjectSelection={true}
+						selectObjectId={objectSelectionRequest}
+						onObjectSelectionChange={setSelectedPageObjectId}
+						croppingObjectId={croppingPageObjectId}
+						onCroppingObjectChange={setCroppingPageObjectId}
 						onPageObjectPositionChange={handlePageObjectChange}
 						onPageObjectDimensionChange={handlePageObjectChange}
+						onPageObjectChange={handlePageObjectChange}
+						onPageObjectDelete={handlePageObjectDelete}
 						allowPrint={true} //TODO: candidate for cleanup in brewRenderer. Homepage only place where allowPrint = false. Vote OK to allow print everywhere
 					/>
 				</SplitPane>

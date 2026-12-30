@@ -63,6 +63,12 @@ const Editor = forwardRef(
 
 			onBrewChange = ()=>{},
 			reportError = ()=>{},
+			onAddPageObject,
+			selectedImageObject,
+			croppingPageObjectId = null,
+			onPageObjectChange = ()=>{},
+			onPageObjectDelete = ()=>{},
+			onToggleObjectCrop = ()=>{},
 
 			onCursorPageChange = ()=>{},
 			onViewPageChange = ()=>{},
@@ -98,6 +104,7 @@ const Editor = forwardRef(
 		});
 
 		const editor = useRef(null);
+		const toolbarStack = useRef(null);
 		const codeEditor = useRef(null);
 		const throttleBrewMove = useRef(null);
 
@@ -120,14 +127,13 @@ const Editor = forwardRef(
 			} else setEditorSettings({ ...editorSettings, editorTheme: 'default' });
 			const localEditorSettings = window.localStorage.getItem(EDITOR_SETTINGS_KEY);
 			if(localEditorSettings) setEditorSettings(JSON.parse(localEditorSettings));
-			const snippetBar = document.querySelector('.editor > .snippetBar');
-			if(!snippetBar) return;
+			const toolbarElement = toolbarStack.current;
+			if(!toolbarElement) return;
 
-			const resizeObserver = new ResizeObserver((entries)=>{
-				const height = document.querySelector('.editor > .snippetBar').offsetHeight;
-				setSnippetBarHeight(height);
+			const resizeObserver = new ResizeObserver(()=>{
+				setSnippetBarHeight(toolbarElement.offsetHeight);
 			});
-			resizeObserver.observe(snippetBar);
+			resizeObserver.observe(toolbarElement);
 
 			return ()=>{
 				if(resizeObserver) resizeObserver.disconnect();
@@ -166,6 +172,93 @@ const Editor = forwardRef(
 
 		const handleInject = (injectText)=>{
 			codeEditor.current?.injectText(injectText);
+		};
+
+		const updateSelectedImage = (imageChanges, objectChanges={})=>{
+			if(!selectedImageObject) return;
+			onPageObjectChange(selectedImageObject.id, {
+				...objectChanges,
+				image : { ...selectedImageObject.image, ...imageChanges }
+			});
+		};
+
+		const renderImageObjectToolbar = ()=>{
+			if(!selectedImageObject) return null;
+			const disabled = selectedImageObject.locked;
+			const image = selectedImageObject.image || {};
+			const maskOptions = [
+				'none', 'splatter', 'watercolor-center',
+				'edge-left', 'edge-right', 'edge-top', 'edge-bottom',
+				'corner-tl', 'corner-tr', 'corner-bl', 'corner-br'
+			];
+			const layerValue = image.wrap === 'background' ? 'background' : 'overlay';
+
+			return <div className='imageObjectContextToolbar' role='toolbar' aria-label='Selected image controls'>
+				<label className='imageToolbarField'>
+					<span>Image URL</span>
+					<input
+						type='text'
+						value={image.src || ''}
+						disabled={disabled}
+						onChange={(event)=>updateSelectedImage({ src: event.target.value })}
+						aria-label='Image URL'
+					/>
+				</label>
+				<label className='imageToolbarField'>
+					<span>Alt text</span>
+					<input
+						type='text'
+						value={image.alt || ''}
+						disabled={disabled}
+						onChange={(event)=>updateSelectedImage({ alt: event.target.value })}
+						aria-label='Alt text'
+					/>
+				</label>
+				<label className='imageToolbarField'>
+					<span>Mask</span>
+					<select
+						value={maskOptions.includes(image.mask) ? image.mask : 'none'}
+						disabled={disabled}
+						onChange={(event)=>updateSelectedImage({ mask: event.target.value })}
+						aria-label='Image mask'
+					>
+						{maskOptions.map((mask)=><option key={mask} value={mask}>{mask}</option>)}
+					</select>
+				</label>
+				<label className='imageToolbarField'>
+					<span>Layering / Wrap</span>
+					<select
+						value={layerValue}
+						disabled={disabled}
+						onChange={(event)=>{
+							const wrap = event.target.value;
+							updateSelectedImage(
+								{ wrap },
+								{ zIndex: wrap === 'background' ? -1 : 10 }
+							);
+						}}
+						aria-label='Image layering'
+					>
+						<option value='background'>Background</option>
+						<option value='overlay'>Overlay</option>
+					</select>
+				</label>
+				<button
+					type='button'
+					className={croppingPageObjectId === selectedImageObject.id ? 'active' : ''}
+					disabled={disabled}
+					aria-pressed={croppingPageObjectId === selectedImageObject.id}
+					onClick={()=>onToggleObjectCrop(selectedImageObject.id)}
+				>{croppingPageObjectId === selectedImageObject.id ? 'Done Cropping' : 'Crop Image'}</button>
+				<button
+					type='button'
+					className='imageToolbarDelete'
+					disabled={disabled}
+					onClick={()=>onPageObjectDelete(selectedImageObject.id)}
+					aria-label='Delete image'
+					title='Delete image'
+				><i className='fas fa-trash' aria-hidden='true' /> Delete</button>
+			</div>;
 		};
 
 		const handleViewChange = (newView)=>{
@@ -309,7 +402,7 @@ const Editor = forwardRef(
 							editorTheme={editorSettings.editorTheme}
 							onThemeChange={setIsDark}
 							renderer={brew.renderer}
-							style={{ height: `calc(100% - 25px)` }}
+							style={{ height: `calc(100% - ${snippetBarHeight}px)` }}
 							settings={editorSettings}
 						/>
 					</>
@@ -370,26 +463,30 @@ const Editor = forwardRef(
 		}));
 		return (
 			<div className={`editor${isDark ? ' darkMode' : ''}`} ref={editor}>
-				<SnippetBar
-					brew={brew}
-					view={view}
-					onViewChange={handleViewChange}
-					onInject={handleInject}
-					showEditButtons={showEditButtons}
-					renderer={renderer}
-					theme={brew.theme}
-					undo={undo}
-					redo={redo}
-					foldCode={foldCode}
-					unfoldCode={unfoldCode}
-					formatCode={isStyle() ? handleFormatCode : null}
-					historySize={historySize()}
-					currentEditorTheme={editorSettings.editorTheme}
-					updateEditorTheme={updateEditorTheme}
-					themeBundle={themeBundle}
-					cursorPos={codeEditor.current?.getCursorPosition() || {}}
-					updateBrew={updateBrew}
-				/>
+				<div className='editorToolbarStack' ref={toolbarStack}>
+					<SnippetBar
+						brew={brew}
+						view={view}
+						onViewChange={handleViewChange}
+						onInject={handleInject}
+						onAddPageObject={onAddPageObject}
+						showEditButtons={showEditButtons}
+						renderer={renderer}
+						theme={brew.theme}
+						undo={undo}
+						redo={redo}
+						foldCode={foldCode}
+						unfoldCode={unfoldCode}
+						formatCode={isStyle() ? handleFormatCode : null}
+						historySize={historySize()}
+						currentEditorTheme={editorSettings.editorTheme}
+						updateEditorTheme={updateEditorTheme}
+						themeBundle={themeBundle}
+						cursorPos={codeEditor.current?.getCursorPosition() || {}}
+						updateBrew={updateBrew}
+					/>
+					{renderImageObjectToolbar()}
+				</div>
 
 				{renderEditor()}
 			</div>

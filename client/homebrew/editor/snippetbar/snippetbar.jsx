@@ -30,11 +30,32 @@ const execute = function(val, props){
 	return val;
 };
 
+const IMAGE_INSERTION_NAMES = new Set([
+	'Image',
+	'Image Wrap Left',
+	'Image Wrap Right',
+	'Background Image',
+	'Watercolor Splatter',
+	'Watercolor Center',
+	'Watercolor Edge',
+	'Watercolor Corner'
+]);
+
+const hasImageInsertion = (snippets)=>snippets.some((snippet)=>IMAGE_INSERTION_NAMES.has(snippet.name));
+const visibleSnippets = (groupName, snippets)=>{
+	if(groupName === 'Images')
+		return snippets.filter((snippet)=>snippet.name === 'Watermark');
+	if(groupName === 'Text Editor')
+		return snippets.filter((snippet)=>!['Image', 'Background Image'].includes(snippet.name));
+	return snippets;
+};
+
 const SnippetBar = ({
 	brew            = {},
 	view            = 'text',
 	onViewChange    = ()=>{},
 	onInject        = ()=>{},
+	onAddPageObject,
 	onToggle        = ()=>{},
 	showEditButtons = true,
 	renderer        = 'legacy',
@@ -117,14 +138,30 @@ const SnippetBar = ({
 	const renderSnippetGroups = ()=>{
 		const currentSnippets = snippets.filter((snippetGroup)=>snippetGroup.view === view);
 		if(currentSnippets.length === 0) return null;
+		const canInsertImage = view === 'text' && currentSnippets.some((snippetGroup)=>{
+			return ['Images', 'Text Editor'].includes(snippetGroup.groupName) &&
+				hasImageInsertion(snippetGroup.snippets);
+		});
 
 		return <ul className='snippets' role='menubar' aria-label='Snippets Menubar'>
+			{canInsertImage && <li className='insertImageAction' role='none'>
+				<button
+					className='menu-item'
+					onClick={onAddPageObject}
+					role='menuitem'
+					aria-label='Insert Image'
+					disabled={!onAddPageObject}
+				>
+					<i className='fas fa-image' aria-hidden='true' />
+					<span className='name'>Insert Image</span>
+				</button>
+			</li>}
 			{_.map(currentSnippets, (snippetGroup)=>{
 				return <SnippetGroup
 					brew={brew}
 					groupName={snippetGroup.groupName}
 					icon={snippetGroup.icon}
-					snippets={snippetGroup.snippets}
+					snippets={visibleSnippets(snippetGroup.groupName, snippetGroup.snippets)}
 					key={snippetGroup.groupName}
 					onSnippetClick={handleSnippetClick}
 					cursorPos={cursorPos}
@@ -255,14 +292,13 @@ export default SnippetBar;
 
 const SnippetGroup = (props)=>{
 	const {
-		brew           = {},
 		groupName      = '',
 		icon           = 'fas fa-rocket',
 		snippets       = [],
 		onSnippetClick = function(){},
 	} = props;
 
-	const handleSnippetClick = (e, snippet)=>{
+	const handleSnippetClick = (snippet)=>{
 		onSnippetClick(execute(snippet.gen, props));
 	};
 	const renderSnippets = (snippets)=>{
@@ -270,7 +306,7 @@ const SnippetGroup = (props)=>{
 			if(!snippet.subsnippets){
 				return (
 					<li key={snippet.name} role='none'>
-						<button className='menu-item'  onClick={(e)=>handleSnippetClick(e, snippet)} role='menuitem' aria-label={snippet.name} disabled={snippet.disabled}>
+						<button className='menu-item'  onClick={()=>handleSnippetClick(snippet)} role='menuitem' aria-label={snippet.name} disabled={snippet.disabled}>
 							<i className={snippet.icon} />
 							<span className={`name${snippet.disabled ? ' disabled' : ''}`} title={snippet.name}>{snippet.name}</span>
 							{snippet.experimental && <span className='status'>beta</span>}

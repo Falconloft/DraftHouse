@@ -15,6 +15,31 @@ const isValidImageSource = (src)=>{
 	}
 };
 
+const IMAGE_MASKS = [
+	'none',
+	'splatter',
+	'watercolor-center',
+	'edge-left',
+	'edge-right',
+	'edge-top',
+	'edge-bottom',
+	'corner-tl',
+	'corner-tr',
+	'corner-bl',
+	'corner-br'
+];
+
+const isValidImageMask = (mask)=>{
+	if(typeof mask === 'string') return IMAGE_MASKS.includes(mask);
+	if(!mask || typeof mask !== 'object' || Array.isArray(mask)) return false;
+	if(Object.keys(mask).some((key)=>!['src', 'mode', 'color', 'opacity'].includes(key))) return false;
+
+	return isValidImageSource(mask.src) &&
+		(mask.mode === undefined || ['clip', 'tint'].includes(mask.mode)) &&
+		(mask.color === undefined || /^#[0-9a-fA-F]{6}$/.test(mask.color)) &&
+		(mask.opacity === undefined || (typeof mask.opacity === 'number' && mask.opacity >= 0 && mask.opacity <= 1));
+};
+
 const TextBoxSchema = new mongoose.Schema({
 	content       : { type: String, default: '', maxlength: 20000 },
 	fontFamily    : { type: String, default: 'sans-serif', maxlength: 128 },
@@ -27,6 +52,19 @@ const TextBoxSchema = new mongoose.Schema({
 	padding       : { type: Number, default: 0, min: 0, max: 100 }
 }, { _id: false, strict: 'throw' });
 
+const ImageCropSchema = new mongoose.Schema({
+	x      : { type: Number, default: 0, min: 0, max: 1 },
+	y      : { type: Number, default: 0, min: 0, max: 1 },
+	width  : { type: Number, default: 1, min: 0.05, max: 1 },
+	height : { type: Number, default: 1, min: 0.05, max: 1 }
+}, { _id: false, strict: 'throw' });
+
+ImageCropSchema.pre('validate', function() {
+	if(this.x + this.width > 1 || this.y + this.height > 1) {
+		this.invalidate('width', 'Image crop bounds must fit within the source image');
+	}
+});
+
 const ImageObjectSchema = new mongoose.Schema({
 	src : {
 		type      : String,
@@ -37,8 +75,18 @@ const ImageObjectSchema = new mongoose.Schema({
 			message   : 'Image source must be an HTTPS URL or a root-relative path'
 		}
 	},
-	alt : { type: String, default: '', maxlength: 500 },
-	fit : { type: String, enum: ['contain', 'cover', 'fill'], default: 'contain' }
+	alt  : { type: String, default: '', maxlength: 500 },
+	fit  : { type: String, enum: ['contain', 'cover', 'fill'], default: 'contain' },
+	mask : {
+		type     : mongoose.Schema.Types.Mixed,
+		default  : 'none',
+		validate : {
+			validator : isValidImageMask,
+			message   : 'Mask must be a supported mask name or a valid legacy mask object'
+		}
+	},
+	wrap : { type: String, enum: ['wrap-left', 'wrap-right', 'background', 'overlay'], default: 'wrap-right' },
+	crop : { type: ImageCropSchema, default: null }
 }, { _id: false, strict: 'throw' });
 
 const ShapeObjectSchema = new mongoose.Schema({
@@ -64,7 +112,7 @@ const PageObjectSchema = new mongoose.Schema({
 	width    : { type: Number, required: true, min: 0, max: 1 },
 	height   : { type: Number, required: true, min: 0, max: 1 },
 	rotation : { type: Number, default: 0, min: -360, max: 360 },
-	zIndex   : { type: Number, default: 0, min: 0, max: 1000, validate: { validator: Number.isInteger, message: 'zIndex must be an integer' } },
+	zIndex   : { type: Number, default: 0, min: -1, max: 1000, validate: { validator: Number.isInteger, message: 'zIndex must be an integer' } },
 	visible  : { type: Boolean, default: true },
 	locked   : { type: Boolean, default: false },
 

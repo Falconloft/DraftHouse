@@ -1,0 +1,407 @@
+[1mdiff --git a/server/brewDefaults.js b/server/brewDefaults.js[m
+[1mindex cb311446..5ea40ba3 100644[m
+[1m--- a/server/brewDefaults.js[m
+[1m+++ b/server/brewDefaults.js[m
+[36m@@ -19,6 +19,7 @@[m [mconst DEFAULT_BREW = {[m
+ 	views        : 0,[m
+ 	published    : false,[m
+ 	pageCount    : 1,[m
+[32m+[m	[32mpageObjects  : [],[m
+ 	gDrive       : false,[m
+ 	trashed      : false,[m
+ 	bleedSize    : { top: '.125in', bottom: '.125in', inner: '.125in', outer: '.125in' },[m
+[1mdiff --git a/server/homebrew.api.js b/server/homebrew.api.js[m
+[1mindex a0a89918..8679f138 100644[m
+[1m--- a/server/homebrew.api.js[m
+[1m+++ b/server/homebrew.api.js[m
+[36m@@ -46,6 +46,23 @@[m [mconst migrateSystemsToTags = (brew)=>{[m
+ [m
+ const MAX_TITLE_LENGTH = 100;[m
+ [m
+[32m+[m[32mconst validatePageObjects = async (pageObjects)=>{[m
+[32m+[m	[32mif(pageObjects === undefined) return;[m
+[32m+[m	[32mif(!Array.isArray(pageObjects)) {[m
+[32m+[m		[32mthrow { name: 'PageObject Validation Error', message: 'pageObjects must be an array', status: 400 };[m
+[32m+[m	[32m}[m
+[32m+[m
+[32m+[m	[32mtry {[m
+[32m+[m		[32mconst brew = new HomebrewModel({ pageObjects });[m
+[32m+[m		[32mawait brew.validate('pageObjects');[m
+[32m+[m	[32m} catch (err) {[m
+[32m+[m		[32mif(!['ValidationError', 'CastError', 'StrictModeError'].includes(err.name))[m
+[32m+[m			[32mthrow err;[m
+[32m+[m
+[32m+[m		[32mthrow { name: 'PageObject Validation Error', message: `Invalid pageObjects: ${err.message}`, status: 400 };[m
+[32m+[m	[32m}[m
+[32m+[m[32m};[m
+[32m+[m
+ const api = {[m
+ 	homebrewApi : router,[m
+ 	getId       : (req)=>{[m
+[36m@@ -259,6 +276,7 @@[m [mconst api = {[m
+ 		let newHomebrew = new HomebrewModel(brew);[m
+ 		newHomebrew.editId = nanoid(12);[m
+ 		newHomebrew.shareId = nanoid(12);[m
+[32m+[m		[32mawait validatePageObjects(newHomebrew.pageObjects);[m
+ [m
+ 		let googleId, saved;[m
+ 		if(saveToGoogle) {[m
+[36m@@ -393,6 +411,7 @@[m [mconst api = {[m
+ 		brew.text        = api.mergeBrewText(brew);[m
+ 		brew.updatedAt   = new Date();[m
+ 		brew.version     = (brew.version || 1) + 1;[m
+[32m+[m		[32mawait validatePageObjects(brew.pageObjects);[m
+ 		if(req.account) {[m
+ 			brew.authors = _.uniq(_.concat(brew.authors, req.account.username));[m
+ 			brew.invitedAuthors = _.uniq(_.filter(brew.invitedAuthors, (a)=>req.account.username !== a));[m
+[1mdiff --git a/server/homebrew.api.spec.js b/server/homebrew.api.spec.js[m
+[1mindex ad6d3ac7..2c237d7b 100644[m
+[1m--- a/server/homebrew.api.spec.js[m
+[1m+++ b/server/homebrew.api.spec.js[m
+[36m@@ -3,6 +3,64 @@[m
+ import { splitTextStyleAndMetadata } from '../shared/helpers.js';[m
+ import dedent from 'dedent';[m
+ [m
+[32m+[m[32mconst { model: HomebrewSchemaModel } = jest.requireActual('./homebrew.model.js');[m
+[32m+[m
+[32m+[m[32mdescribe('PageObject schema', ()=>{[m
+[32m+[m	[32mit('defaults pageObjects to an empty array and accepts valid objects', async()=>{[m
+[32m+[m		[32mconst brew = new HomebrewSchemaModel({[m
+[32m+[m			[32mpageCount  : 1,[m
+[32m+[m			[32mpageObjects : [{[m
+[32m+[m				[32mid      : 'object-1',[m
+[32m+[m				[32mtype    : 'text',[m
+[32m+[m				[32mpage    : 1,[m
+[32m+[m				[32mx       : 0,[m
+[32m+[m				[32my       : 0,[m
+[32m+[m				[32mwidth   : 0.5,[m
+[32m+[m				[32mheight  : 0.25,[m
+[32m+[m				[32mtextBox : { content: 'Hello' }[m
+[32m+[m			[32m}][m
+[32m+[m		[32m});[m
+[32m+[m
+[32m+[m		[32mexpect(new HomebrewSchemaModel().pageObjects).toEqual([]);[m
+[32m+[m		[32mawait expect(brew.validate()).resolves.toBeUndefined();[m
+[32m+[m	[32m});[m
+[32m+[m
+[32m+[m	[32mit('rejects out-of-bounds objects and unsafe image sources', async()=>{[m
+[32m+[m		[32mconst invalidBrews = [[m
+[32m+[m			[32mnew HomebrewSchemaModel({[m
+[32m+[m				[32mpageCount  : 1,[m
+[32m+[m				[32mpageObjects : [{[m
+[32m+[m					[32mid      : 'object-1',[m
+[32m+[m					[32mtype    : 'text',[m
+[32m+[m					[32mpage    : 1,[m
+[32m+[m					[32mx       : 0.8,[m
+[32m+[m					[32my       : 0,[m
+[32m+[m					[32mwidth   : 0.5,[m
+[32m+[m					[32mheight  : 0.25,[m
+[32m+[m					[32mtextBox : { content: 'Hello' }[m
+[32m+[m				[32m}][m
+[32m+[m			[32m}),[m
+[32m+[m			[32mnew HomebrewSchemaModel({[m
+[32m+[m				[32mpageCount  : 1,[m
+[32m+[m				[32mpageObjects : [{[m
+[32m+[m					[32mid     : 'object-2',[m
+[32m+[m					[32mtype   : 'image',[m
+[32m+[m					[32mpage   : 1,[m
+[32m+[m					[32mx      : 0,[m
+[32m+[m					[32my      : 0,[m
+[32m+[m					[32mwidth  : 0.5,[m
+[32m+[m					[32mheight : 0.25,[m
+[32m+[m					[32mimage  : { src: 'javascript:alert(1)' }[m
+[32m+[m				[32m}][m
+[32m+[m			[32m})[m
+[32m+[m		[32m];[m
+[32m+[m
+[32m+[m		[32mfor(const brew of invalidBrews) {[m
+[32m+[m			[32mawait expect(brew.validate()).rejects.toMatchObject({ name: 'ValidationError' });[m
+[32m+[m		[32m}[m
+[32m+[m	[32m});[m
+[32m+[m[32m});[m
+[32m+[m
+ describe('Tests for api', ()=>{[m
+ 	let api;[m
+ 	let google;[m
+[36m@@ -30,9 +88,11 @@[m [mdescribe('Tests for api', ()=>{[m
+ 		modelBrew = (brew)=>({[m
+ 			...brew,[m
+ 			save         : saveFunc,[m
+[32m+[m			[32mvalidate     : jest.fn(async()=>undefined),[m
+ 			markModified : markModifiedFunc,[m
+ 			toObject     : function() {[m
+ 				delete this.save;[m
+[32m+[m				[32mdelete this.validate;[m
+ 				delete this.toObject;[m
+ 				delete this.markModified;[m
+ 				return this;[m
+[36m@@ -361,6 +421,7 @@[m [mdescribe('Tests for api', ()=>{[m
+ 				trashed     : false,[m
+ 				updatedAt   : undefined,[m
+ 				views       : 0,[m
+[32m+[m				[32mpageObjects : [],[m
+ 				bleedSize   : {[m
+ 					top    : '.125in',[m
+ 					bottom : '.125in',[m
+[36m@@ -618,12 +679,14 @@[m [mdescribe('Tests for api', ()=>{[m
+ 		});[m
+ [m
+ 		it('excludeStubProps removes the correct keys from the original object', ()=>{[m
+[31m-			const sent = Object.assign({}, googleBrew);[m
+[32m+[m			[32mconst pageObjects = [{ id: 'object-1', type: 'text' }];[m
+[32m+[m			[32mconst sent = Object.assign({}, googleBrew, { pageObjects });[m
+ 			const result = api.excludeStubProps(sent);[m
+ [m
+ 			expect(sent).not.toEqual(googleBrew);[m
+ 			expect(result.text).toBeUndefined();[m
+ 			expect(result.textBin).toBeUndefined();[m
+[32m+[m			[32mexpect(result.pageObjects).toEqual(pageObjects);[m
+ 			expect(result.renderer).toBe('v3');[m
+ 			expect(result.pageCount).toBe(1);[m
+ 		});[m
+[36m@@ -701,6 +764,7 @@[m [mdescribe('Tests for api', ()=>{[m
+ 				shareId     : expect.any(String),[m
+ 				style       : undefined,[m
+ 				tags        : [],[m
+[32m+[m				[32mpageObjects : [],[m
+ 				text        : '```metadata\n' +[m
+     							'title: asdf\n' +[m
+     							'bleedSize: {}\n' +[m
+[36m@@ -739,6 +803,30 @@[m [mdescribe('Tests for api', ()=>{[m
+ 			});[m
+ 		});[m
+ [m
+[32m+[m		[32mit('should preserve pageObjects when creating a brew', async()=>{[m
+[32m+[m			[32mconst pageObjects = [{[m
+[32m+[m				[32mid      : 'object-1',[m
+[32m+[m				[32mtype    : 'text',[m
+[32m+[m				[32mpage    : 1,[m
+[32m+[m				[32mx       : 0,[m
+[32m+[m				[32my       : 0,[m
+[32m+[m				[32mwidth   : 0.5,[m
+[32m+[m				[32mheight  : 0.25,[m
+[32m+[m				[32mtextBox : { content: 'Hello' }[m
+[32m+[m			[32m}];[m
+[32m+[m
+[32m+[m			[32mawait api.newBrew({ body: { text: 'asdf', pageObjects }, query: {} }, res);[m
+[32m+[m
+[32m+[m			[32mexpect(res.send).toHaveBeenCalledWith(expect.objectContaining({ pageObjects }));[m
+[32m+[m		[32m});[m
+[32m+[m
+[32m+[m		[32mit('should reject a non-array pageObjects value', async()=>{[m
+[32m+[m			[32mawait expect(api.newBrew({[m
+[32m+[m				[32mbody  : { text: 'asdf', pageObjects: 'invalid' },[m
+[32m+[m				[32mquery : {}[m
+[32m+[m			[32m}, res)).rejects.toMatchObject({ status: 400, message: 'pageObjects must be an array' });[m
+[32m+[m		[32m});[m
+[32m+[m
+ 		it('should remove edit/share/google ids', async ()=>{[m
+ 			await api.newBrew({ body: { editId: '1234', shareId: '1234', googleId: '1234', text: 'asdf', title: '' }, query: {} }, res);[m
+ [m
+[36m@@ -803,6 +891,7 @@[m [mdescribe('Tests for api', ()=>{[m
+ 				googleId  : expect.any(String),[m
+ 				style     : undefined,[m
+ 				tags      : [],[m
+[32m+[m				[32mpageObjects : [],[m
+ 				text      : undefined,[m
+ 				textBin   : undefined,[m
+ 				theme     : '5ePHB',[m
+[36m@@ -1014,7 +1103,22 @@[m [mdescribe('Tests for api', ()=>{[m
+ 		// });[m
+ [m
+ 		it('should save brew, no ID', async ()=>{[m
+[31m-			const brewFromClient = { version: 1, hash: '098f6bcd4621d373cade4e832627b4f6', patches: '' };[m
+[32m+[m			[32mconst pageObjects = [{[m
+[32m+[m				[32mid      : 'object-1',[m
+[32m+[m				[32mtype    : 'text',[m
+[32m+[m				[32mpage    : 1,[m
+[32m+[m				[32mx       : 0,[m
+[32m+[m				[32my       : 0,[m
+[32m+[m				[32mwidth   : 0.5,[m
+[32m+[m				[32mheight  : 0.25,[m
+[32m+[m				[32mtextBox : { content: 'Hello' }[m
+[32m+[m			[32m}];[m
+[32m+[m			[32mconst brewFromClient = {[m
+[32m+[m				[32mversion : 1,[m
+[32m+[m				[32mhash    : '098f6bcd4621d373cade4e832627b4f6',[m
+[32m+[m				[32mpatches : '',[m
+[32m+[m				[32mpageObjects[m
+[32m+[m			[32m};[m
+ 			const brewFromServer = { version: 1, text: 'test', title: 'Test Title', description: 'Test Description' };[m
+ [m
+ 			model.save = jest.fn((brew)=>{return brew;});[m
+[36m@@ -1033,6 +1137,7 @@[m [mdescribe('Tests for api', ()=>{[m
+ 					_id         : '1',[m
+ 					description : 'Test Description',[m
+ 					hash        : '098f6bcd4621d373cade4e832627b4f6',[m
+[32m+[m					[32mpageObjects,[m
+ 					title       : 'Test Title',[m
+ 					version     : 2[m
+ 				})[m
+[1mdiff --git a/server/homebrew.model.js b/server/homebrew.model.js[m
+[1mindex eceb0844..830b3099 100644[m
+[1m--- a/server/homebrew.model.js[m
+[1m+++ b/server/homebrew.model.js[m
+[36m@@ -3,6 +3,104 @@[m [mimport { nanoid } from 'nanoid';[m
+ import _          from 'lodash';[m
+ import zlib       from 'zlib';[m
+ [m
+[32m+[m[32mconst isValidImageSource = (src)=>{[m
+[32m+[m	[32mif(typeof src !== 'string') return false;[m
+[32m+[m	[32mif(src.startsWith('/') && !src.startsWith('//')) return true;[m
+[32m+[m
+[32m+[m	[32mtry {[m
+[32m+[m		[32mconst url = new URL(src);[m
+[32m+[m		[32mreturn url.protocol === 'https:' && Boolean(url.hostname);[m
+[32m+[m	[32m} catch {[m
+[32m+[m		[32mreturn false;[m
+[32m+[m	[32m}[m
+[32m+[m[32m};[m
+[32m+[m
+[32m+[m[32mconst TextBoxSchema = new mongoose.Schema({[m
+[32m+[m	[32mcontent       : { type: String, default: '', maxlength: 20000 },[m
+[32m+[m	[32mfontFamily    : { type: String, default: 'sans-serif', maxlength: 128 },[m
+[32m+[m	[32mfontSize      : { type: Number, default: 12, min: 1, max: 200 },[m
+[32m+[m	[32mfontWeight    : { type: String, enum: ['normal', 'bold'], default: 'normal' },[m
+[32m+[m	[32mfontStyle     : { type: String, enum: ['normal', 'italic'], default: 'normal' },[m
+[32m+[m	[32mcolor         : { type: String, default: '#000000', match: /^#[0-9a-fA-F]{6}$/ },[m
+[32m+[m	[32malign         : { type: String, enum: ['left', 'center', 'right', 'justify'], default: 'left' },[m
+[32m+[m	[32mverticalAlign : { type: String, enum: ['top', 'middle', 'bottom'], default: 'top' },[m
+[32m+[m	[32mpadding       : { type: Number, default: 0, min: 0, max: 100 }[m
+[32m+[m[32m}, { _id: false, strict: 'throw' });[m
+[32m+[m
+[32m+[m[32mconst ImageObjectSchema = new mongoose.Schema({[m
+[32m+[m	[32msrc : {[m
+[32m+[m		[32mtype      : String,[m
+[32m+[m		[32mrequired  : true,[m
+[32m+[m		[32mmaxlength : 2048,[m
+[32m+[m		[32mvalidate  : {[m
+[32m+[m			[32mvalidator : isValidImageSource,[m
+[32m+[m			[32mmessage   : 'Image source must be an HTTPS URL or a root-relative path'[m
+[32m+[m		[32m}[m
+[32m+[m	[32m},[m
+[32m+[m	[32malt : { type: String, default: '', maxlength: 500 },[m
+[32m+[m	[32mfit : { type: String, enum: ['contain', 'cover', 'fill'], default: 'contain' }[m
+[32m+[m[32m}, { _id: false, strict: 'throw' });[m
+[32m+[m
+[32m+[m[32mconst ShapeObjectSchema = new mongoose.Schema({[m
+[32m+[m	[32mkind : { type: String, enum: ['rect', 'ellipse', 'line'], required: true },[m
+[32m+[m	[32mfill : {[m
+[32m+[m		[32mtype     : String,[m
+[32m+[m		[32mdefault  : 'transparent',[m
+[32m+[m		[32mvalidate : {[m
+[32m+[m			[32mvalidator : (value)=>value === 'transparent' || /^#[0-9a-fA-F]{6}$/.test(value),[m
+[32m+[m			[32mmessage   : 'Fill must be transparent or a six-digit hex color'[m
+[32m+[m		[32m}[m
+[32m+[m	[32m},[m
+[32m+[m	[32mstroke      : { type: String, default: '#000000', match: /^#[0-9a-fA-F]{6}$/ },[m
+[32m+[m	[32mstrokeWidth : { type: Number, default: 1, min: 0, max: 72 }[m
+[32m+[m[32m}, { _id: false, strict: 'throw' });[m
+[32m+[m
+[32m+[m[32mconst PageObjectSchema = new mongoose.Schema({[m
+[32m+[m	[32mid       : { type: String, required: true, default: ()=>nanoid(12), maxlength: 64, match: /^[a-zA-Z0-9_-]+$/ },[m
+[32m+[m	[32mtype     : { type: String, enum: ['text', 'image', 'shape'], required: true },[m
+[32m+[m	[32mpage     : { type: Number, required: true, min: 1, validate: { validator: Number.isInteger, message: 'Page must be an integer' } },[m
+[32m+[m	[32mx        : { type: Number, required: true, default: 0, min: 0, max: 1 },[m
+[32m+[m	[32my        : { type: Number, required: true, default: 0, min: 0, max: 1 },[m
+[32m+[m	[32mwidth    : { type: Number, required: true, min: 0, max: 1 },[m
+[32m+[m	[32mheight   : { type: Number, required: true, min: 0, max: 1 },[m
+[32m+[m	[32mrotation : { type: Number, default: 0, min: -360, max: 360 },[m
+[32m+[m	[32mzIndex   : { type: Number, default: 0, min: 0, max: 1000, validate: { validator: Number.isInteger, message: 'zIndex must be an integer' } },[m
+[32m+[m	[32mvisible  : { type: Boolean, default: true },[m
+[32m+[m	[32mlocked   : { type: Boolean, default: false },[m
+[32m+[m
+[32m+[m	[32mtextBox : { type: TextBoxSchema },[m
+[32m+[m	[32mimage   : { type: ImageObjectSchema },[m
+[32m+[m	[32mshape   : { type: ShapeObjectSchema }[m
+[32m+[m[32m}, { _id: false, strict: 'throw' });[m
+[32m+[m
+[32m+[m[32mPageObjectSchema.pre('validate', function() {[m
+[32m+[m	[32mconst payloads = {[m
+[32m+[m		[32mtext  : this.textBox,[m
+[32m+[m		[32mimage : this.image,[m
+[32m+[m		[32mshape : this.shape[m
+[32m+[m	[32m};[m
+[32m+[m	[32mconst matchingPayload = payloads[this.type];[m
+[32m+[m
+[32m+[m	[32mif(!matchingPayload && Object.prototype.hasOwnProperty.call(payloads, this.type)) {[m
+[32m+[m		[32mthis.invalidate(this.type === 'text' ? 'textBox' : this.type, `Payload required for ${this.type} objects`);[m
+[32m+[m	[32m}[m
+[32m+[m
+[32m+[m	[32mfor (const [type, payload] of Object.entries(payloads)) {[m
+[32m+[m		[32mif(type !== this.type && payload != null) {[m
+[32m+[m			[32mthis.invalidate(type, `Payload is not valid for ${this.type} objects`);[m
+[32m+[m		[32m}[m
+[32m+[m	[32m}[m
+[32m+[m
+[32m+[m	[32mconst isLine = this.type === 'shape' && this.shape?.kind === 'line';[m
+[32m+[m	[32mif((!isLine && (this.width <= 0 || this.height <= 0)) ||[m
+[32m+[m		[32m(isLine && this.width <= 0 && this.height <= 0)) {[m
+[32m+[m		[32mthis.invalidate('width', 'Object dimensions must be positive');[m
+[32m+[m	[32m}[m
+[32m+[m
+[32m+[m	[32mif(this.x + this.width > 1 || this.y + this.height > 1) {[m
+[32m+[m		[32mthis.invalidate('width', 'Object bounds must fit within the page');[m
+[32m+[m	[32m}[m
+[32m+[m[32m});[m
+ [m
+ const HomebrewSchema = mongoose.Schema({[m
+ 	shareId   : { type: String, default: ()=>{return nanoid(12);}, index: { unique: true } },[m
+[36m@@ -29,7 +127,28 @@[m [mconst HomebrewSchema = mongoose.Schema({[m
+ 	views      : { type: Number, default: 0 },[m
+ 	version    : { type: Number, default: 1, index: true },[m
+ [m
+[31m-	lock : { type: Object, index: true }[m
+[32m+[m	[32mlock : { type: Object, index: true },[m
+[32m+[m
+[32m+[m	[32mpageObjects : {[m
+[32m+[m		[32mtype     : [PageObjectSchema],[m
+[32m+[m		[32mdefault  : [],[m
+[32m+[m		[32mvalidate : [[m
+[32m+[m			[32m{[m
+[32m+[m				[32mvalidator : (objects)=>objects.length <= 500,[m
+[32m+[m				[32mmessage   : 'A brew may contain at most 500 page objects'[m
+[32m+[m			[32m},[m
+[32m+[m			[32m{[m
+[32m+[m				[32mvalidator : (objects)=>new Set(objects.map((object)=>object.id)).size === objects.length,[m
+[32m+[m				[32mmessage   : 'Page object IDs must be unique within a brew'[m
+[32m+[m			[32m},[m
+[32m+[m			[32m{[m
+[32m+[m				[32mvalidator : function(objects) {[m
+[32m+[m					[32mreturn objects.every((object)=>object.page <= this.pageCount);[m
+[32m+[m				[32m},[m
+[32m+[m				[32mmessage : 'Page object page must not exceed the brew page count'[m
+[32m+[m			[32m}[m
+[32m+[m		[32m][m
+[32m+[m	[32m}[m
+ }, { versionKey: false });[m
+ [m
+ HomebrewSchema.pre('save', function() {[m
+[1mdiff --git a/server/page-routes.js b/server/page-routes.js[m
+[1mindex 4d1f6eef..9dc82dd9 100644[m
+[1m--- a/server/page-routes.js[m
+[1m+++ b/server/page-routes.js[m
+[36m@@ -253,14 +253,15 @@[m [mexport default function pageRoutes({[m
+ 	app.get('/new/:id', asyncHandler(getBrew('share')), asyncHandler(async(req, res, next)=>{[m
+ 		sanitizeBrew(req.brew, 'share');[m
+ 		const brew = {[m
+[31m-			shareId  : req.brew.shareId,[m
+[31m-			title    : `CLONE - ${req.brew.title}`,[m
+[31m-			text     : req.brew.text,[m
+[31m-			style    : req.brew.style,[m
+[31m-			renderer : req.brew.renderer,[m
+[31m-			theme    : req.brew.theme,[m
+[31m-			tags     : req.brew.tags,[m
+[31m-			snippets : req.brew.snippets[m
+[32m+[m			[32mshareId     : req.brew.shareId,[m
+[32m+[m			[32mtitle       : `CLONE - ${req.brew.title}`,[m
+[32m+[m			[32mtext        : req.brew.text,[m
+[32m+[m			[32mstyle       : req.brew.style,[m
+[32m+[m			[32mrenderer    : req.brew.renderer,[m
+[32m+[m			[32mtheme       : req.brew.theme,[m
+[32m+[m			[32mtags        : req.brew.tags,[m
+[32m+[m			[32mpageObjects : req.brew.pageObjects,[m
+[32m+[m			[32msnippets    : req.brew.snippets[m
+ 		};[m
+ 		req.brew = _.defaults(brew, DEFAULT_BREW);[m
+ [m
